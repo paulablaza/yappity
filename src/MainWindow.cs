@@ -1564,7 +1564,7 @@ namespace Yappity
                             app.Settings.LocalOnly = false;
                             localOnly.IsOn = false;
                         }
-                        app.ApplySettings();
+                        app.ApplySettings(false);
                         localModelBusy = true;
                         RefreshCleanupVisibility();
                         RefreshLocalUi();
@@ -1582,6 +1582,7 @@ namespace Yappity
                     else
                     {
                         app.Settings.LocalModel = row.Id;
+                        var ignored = System.Threading.Tasks.Task.Run(delegate { LocalStt.CancelPendingUnload(); });
                         app.ApplySettings();
                         RefreshCleanupVisibility();
                         RefreshLocalUi();
@@ -1625,7 +1626,7 @@ namespace Yappity
                         localOnly.IsOn = false;
                     }
                 }
-                app.ApplySettings();
+                app.ApplySettings(false);
                 Native.TrimMemory();
                 RefreshCleanupVisibility();
                 RefreshLocalUi();

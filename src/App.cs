@@ -273,12 +273,14 @@ namespace Yappity
             catch (Exception) { }
         }
 
-        public void ApplySettings()
+        public void ApplySettings() { ApplySettings(true); }
+
+        public void ApplySettings(bool unloadIfOff)
         {
             Store.SaveSettings(Settings);
             hook.Set(Settings.ShortcutVk, Settings.ShortcutMods, Settings.HoldMode);
             overlay.Position = Settings.Bubble ?? "top";
-            if (!LocalStt.IsSupported(Settings.LocalModel) && !LocalStt.IsBusy)
+            if (unloadIfOff && !LocalStt.IsSupported(Settings.LocalModel) && !LocalStt.IsBusy)
                 System.Threading.Tasks.Task.Run(delegate { LocalStt.Unload(); });
             UpdateTrayText();
         }
@@ -1246,7 +1248,7 @@ namespace Yappity
             var st = liveStream;
             liveStream = null;
             if (st != null) { var ignored = st.FinishAsync(true); }
-            LocalStt.Unload();
+            LocalStt.Unload(true);
             tray.Visible = false;
             tray.Dispose();
             overlay.Close();

@@ -178,9 +178,15 @@ namespace Yappity
             return ActiveRuntimeDir() != null;
         }
 
+        public static bool IsDeleting(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            lock (Gate) { return deletingIds.Contains(id); }
+        }
+
         public static bool IsDownloaded(string id)
         {
-            if (!IsSupported(id) || !IsRuntimeReady()) return false;
+            if (!IsSupported(id) || IsDeleting(id) || !IsRuntimeReady()) return false;
             string dir = ModelDir(id);
             if (!File.Exists(Path.Combine(dir, ".ready"))) return false;
             foreach (var f in id == "tiny" ? TinyFiles : SmallFiles)
@@ -439,23 +445,40 @@ namespace Yappity
 
         public static long DeleteModel(string id)
         {
-            if (IsBusy)
-                throw new InvalidOperationException("Finish recording before removing a local model.");
-            long freed = DirBytes(ModelDir(id));
-            UnloadIf(id);
             string dir = ModelDir(id);
-            if (dir != null) DeleteDir(dir);
-            if (!IsDownloaded("tiny") && !IsDownloaded("small") && !HasRuntimeDlls(BundledRuntimeDir))
+            lock (Gate)
             {
-                if (!dllsLoaded)
+                if (IsBusy || deletingIds.Contains(id))
+                    throw new InvalidOperationException("Finish recording before removing a local model.");
+                deletingIds.Add(id);
+                if (loadedId == id)
                 {
-                    freed += DirBytes(RuntimeDir);
-                    DeleteDir(RuntimeDir);
+                    pendingUnload = false;
+                    UnloadLocked();
                 }
-                // If DLLs are already loaded in this process, keep RuntimeDir + .ready intact so
-                // same-session reinstalls succeed without touching locked files; CleanupUnusedRuntimeOnStartup deletes it on next launch.
             }
-            return freed;
+            NotifyBusyChanged();
+            try
+            {
+                long freed = DirBytes(dir);
+                if (dir != null) DeleteDir(dir);
+                if (!IsDownloaded("tiny") && !IsDownloaded("small") && !HasRuntimeDlls(BundledRuntimeDir))
+                {
+                    if (!dllsLoaded)
+                    {
+                        freed += DirBytes(RuntimeDir);
+                        DeleteDir(RuntimeDir);
+                    }
+                    // If DLLs are already loaded in this process, keep RuntimeDir + .ready intact so
+                    // same-session reinstalls succeed without touching locked files; CleanupUnusedRuntimeOnStartup deletes it on next launch.
+                }
+                return freed;
+            }
+            finally
+            {
+                lock (Gate) { deletingIds.Remove(id); }
+                NotifyBusyChanged();
+            }
         }
 
         static void ReplaceDir(string tmp, string dest)
@@ -487,7 +510,9 @@ namespace Yappity
         // ---- Native transcriber management ----
 
         static readonly object Gate = new object();
+        static readonly HashSet<string> deletingIds = new HashSet<string>();
         static int activeOps;
+        static bool pendingUnload;
         static bool dllsLoaded;
         static int transcriber = -1;
         static string loadedId;
@@ -515,7 +540,7 @@ namespace Yappity
 
         public static bool EnsureLoaded(string id)
         {
-            if (!IsDownloaded(id))
+            if (IsDeleting(id) || !IsDownloaded(id))
             {
                 LastError = DisplayName(id) + " isn't downloaded yet.";
                 return false;
@@ -526,7 +551,13 @@ namespace Yappity
             {
                 lock (Gate)
                 {
+                    if (deletingIds.Contains(id) || !IsDownloadedLocked(id))
+                    {
+                        LastError = DisplayName(id) + " isn't downloaded yet.";
+                        return false;
+                    }
                     if (transcriber >= 0 && loadedId == id) return true;
+                    pendingUnload = false;
                     UnloadLocked();
                     try
                     {
@@ -555,7 +586,7 @@ namespace Yappity
             }
             finally
             {
-                Interlocked.Decrement(ref activeOps);
+                lock (Gate) { EndOpLocked(); }
                 NotifyBusyChanged();
             }
         }
@@ -570,24 +601,72 @@ namespace Yappity
                 try
                 {
                     if (stillWanted != null && !stillWanted()) return;
+                    CancelPendingUnload();
                     if (IsDownloaded(id)) EnsureLoaded(id);
                 }
                 finally
                 {
-                    Interlocked.Decrement(ref activeOps);
+                    lock (Gate) { EndOpLocked(); }
                     NotifyBusyChanged();
                 }
             });
         }
 
-        public static void Unload()
+        public static void CancelPendingUnload()
         {
-            lock (Gate) { UnloadLocked(); }
+            lock (Gate) { pendingUnload = false; }
+        }
+
+        public static void Unload() { Unload(false); }
+
+        public static void Unload(bool force)
+        {
+            lock (Gate)
+            {
+                if (!force && IsBusy)
+                {
+                    pendingUnload = true;
+                    return;
+                }
+                pendingUnload = false;
+                UnloadLocked();
+            }
         }
 
         public static void UnloadIf(string id)
         {
-            lock (Gate) { if (loadedId == id) UnloadLocked(); }
+            lock (Gate)
+            {
+                if (IsBusy)
+                {
+                    if (loadedId == id) pendingUnload = true;
+                    return;
+                }
+                if (loadedId == id)
+                {
+                    pendingUnload = false;
+                    UnloadLocked();
+                }
+            }
+        }
+
+        static void EndOpLocked()
+        {
+            if (Interlocked.Decrement(ref activeOps) == 0 && pendingUnload)
+            {
+                pendingUnload = false;
+                UnloadLocked();
+            }
+        }
+
+        static bool IsDownloadedLocked(string id)
+        {
+            if (!IsSupported(id) || deletingIds.Contains(id) || !IsRuntimeReady()) return false;
+            string dir = ModelDir(id);
+            if (!File.Exists(Path.Combine(dir, ".ready"))) return false;
+            foreach (var f in id == "tiny" ? TinyFiles : SmallFiles)
+                if (!File.Exists(Path.Combine(dir, f.Name))) return false;
+            return true;
         }
 
         static void UnloadLocked()
@@ -603,11 +682,12 @@ namespace Yappity
         public static string TranscribeWav(string id, byte[] wav)
         {
             if (wav == null || wav.Length <= 44) return "";
-            if (!EnsureLoaded(id))
-                throw new InvalidOperationException(LastError ?? "Could not load Moonshine.");
             Interlocked.Increment(ref activeOps);
+            NotifyBusyChanged();
             try
             {
+                if (!EnsureLoaded(id))
+                    throw new InvalidOperationException(LastError ?? "Could not load Moonshine.");
                 lock (Gate)
                 {
                     if (transcriber < 0)
@@ -648,7 +728,11 @@ namespace Yappity
                     finally { moonshine_free_stream(transcriber, st); }
                 }
             }
-            finally { Interlocked.Decrement(ref activeOps); }
+            finally
+            {
+                lock (Gate) { EndOpLocked(); }
+                NotifyBusyChanged();
+            }
         }
 
         static float ClampSample(float v)
@@ -662,7 +746,12 @@ namespace Yappity
 
         public static StreamSession StartSession(string id, Action<string, string> onPartial, Action<string> onStatus, Action<string> onError)
         {
-            if (!IsDownloaded(id)) return null;
+            lock (Gate)
+            {
+                if (!IsDownloadedLocked(id)) return null;
+                Interlocked.Increment(ref activeOps);
+            }
+            NotifyBusyChanged();
             return new StreamSession(id, onPartial, onStatus, onError);
         }
 
@@ -690,7 +779,6 @@ namespace Yappity
                 this.onPartial = onPartial;
                 this.onStatus = onStatus;
                 this.onError = onError;
-                Interlocked.Increment(ref activeOps);
                 worker = new Thread(Run);
                 worker.IsBackground = true;
                 worker.Name = "Yappity Moonshine";
@@ -811,15 +899,13 @@ namespace Yappity
                 }
                 finally
                 {
-                    if (stream >= 0)
+                    lock (Gate)
                     {
-                        lock (Gate)
-                        {
-                            if (transcriber == handle)
-                                try { moonshine_free_stream(handle, stream); } catch (Exception) { }
-                        }
+                        if (stream >= 0 && transcriber == handle)
+                            try { moonshine_free_stream(handle, stream); } catch (Exception) { }
+                        EndOpLocked();
                     }
-                    Interlocked.Decrement(ref activeOps);
+                    NotifyBusyChanged();
                 }
             }
 
