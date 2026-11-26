@@ -40,37 +40,57 @@ namespace Yappity
             finally { Gate.Release(); }
         }
 
-        // Types only the delta between what was already live-typed and `newText`, if focus
-        // is still on `target` and no shortcut modifier (Ctrl/Alt/Win) is held down.
-        public static async Task<string> LiveUpdate(IntPtr target, string currentTyped, string newText)
+        public sealed class LiveOutcome
+        {
+            public readonly string Text;
+            public readonly bool Aborted;
+            public LiveOutcome(string text, bool aborted) { Text = text; Aborted = aborted; }
+        }
+
+        // Types only the delta between what was already live-typed and `newText`, checking
+        // same-window focus and no held modifiers before every chunk. If anything is uncertain,
+        // stops editing immediately and returns the exact text currently in the target window.
+        public static async Task<LiveOutcome> LiveUpdate(IntPtr target, string currentTyped, string newText)
         {
             string want = SingleLine(newText);
-            if (want == currentTyped) return currentTyped;
+            if (want == currentTyped) return new LiveOutcome(currentTyped, false);
             await Gate.WaitAsync();
             try
             {
-                if (Native.GetForegroundWindow() != target || ShortcutModifierDown()) return currentTyped;
+                if (Native.GetForegroundWindow() != target || ShortcutModifierDown())
+                    return new LiveOutcome(currentTyped, true);
                 int prefix = 0;
                 int lim = Math.Min(currentTyped.Length, want.Length);
                 while (prefix < lim && currentTyped[prefix] == want[prefix]) prefix++;
                 int del = currentTyped.Length - prefix;
-                if (del > 0 && !await Backspaces(del)) return currentTyped;
+                if (del > 0)
+                {
+                    int actualDel = await BackspacesSafe(target, del, true);
+                    if (actualDel != del)
+                        return new LiveOutcome(currentTyped.Substring(0, currentTyped.Length - actualDel), true);
+                }
                 string add = want.Substring(prefix);
-                if (add.Length > 0 && !await TypeSingleLine(add)) return currentTyped.Substring(0, prefix);
-                return want;
+                if (add.Length > 0)
+                {
+                    int actualAdd = await TypeSafe(target, add, true);
+                    if (actualAdd != add.Length)
+                        return new LiveOutcome(want.Substring(0, prefix + actualAdd), true);
+                }
+                return new LiveOutcome(want, false);
             }
             finally { Gate.Release(); }
         }
 
         // Swaps live-typed text for the clean final text if focus is still on `target`.
-        // Returns AdminWindow/Failed if focus moved or backspaces failed; callers leave live text untouched.
+        // Returns SavedOnly (with focusLost=true) if focus moved or modifiers are stuck held;
+        // never sends Ctrl+Backspace and never deletes user text on uncertainty.
         public static async Task<OutputResult> ReplaceLive(IntPtr target, int charsTyped, string finalText, string mode, Action<bool> focusLost)
         {
             await Gate.WaitAsync();
             try
             {
                 await WaitForModifiersReleased();
-                if (Native.GetForegroundWindow() != target)
+                if (Native.GetForegroundWindow() != target || ShortcutModifierDown())
                 {
                     if (focusLost != null) focusLost(true);
                     return OutputResult.SavedOnly;
@@ -78,9 +98,14 @@ namespace Yappity
                 if (!SelfElevated && Native.IsWindowElevated(target)) return OutputResult.AdminWindow;
                 if (charsTyped > 0)
                 {
-                    if (!await Backspaces(charsTyped)) return OutputResult.Failed;
+                    int deleted = await BackspacesSafe(target, charsTyped, true);
+                    if (deleted != charsTyped)
+                    {
+                        if (Native.GetForegroundWindow() != target && focusLost != null) focusLost(true);
+                        return Native.GetForegroundWindow() != target ? OutputResult.SavedOnly : OutputResult.Failed;
+                    }
                     await Task.Delay(25);
-                    if (Native.GetForegroundWindow() != target)
+                    if (Native.GetForegroundWindow() != target || ShortcutModifierDown())
                     {
                         if (focusLost != null) focusLost(true);
                         return OutputResult.SavedOnly;
@@ -100,7 +125,7 @@ namespace Yappity
             {
                 await WaitForModifiersReleased();
                 if (Native.GetForegroundWindow() == target && !ShortcutModifierDown())
-                    await Backspaces(charsTyped);
+                    await BackspacesSafe(target, charsTyped, true);
             }
             finally { Gate.Release(); }
         }
@@ -112,7 +137,7 @@ namespace Yappity
             // middle. A paste always lands in one piece, and the clipboard is put back after.
             if (mode == "paste" || text.Length > TypeLimit)
                 return await PasteWithClipboard(text) ? OutputResult.Pasted : OutputResult.Failed;
-            return await TypeSingleLine(SingleLine(text)) ? OutputResult.Typed : OutputResult.Failed;
+            return await TypeSafe(IntPtr.Zero, SingleLine(text), false) == SingleLine(text).Length ? OutputResult.Typed : OutputResult.Failed;
         }
 
         static string SingleLine(string text)
@@ -120,14 +145,16 @@ namespace Yappity
             return (text ?? "").Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ');
         }
 
-        // Sends text as Unicode key presses, a small chunk at a time so slow apps keep up.
-        static async Task<bool> TypeSingleLine(string clean)
+        // Sends text as Unicode key presses, checking focus and modifiers before every chunk when live.
+        static async Task<int> TypeSafe(IntPtr target, string clean, bool liveGuard)
         {
-            if (clean.Length == 0) return true;
+            if (clean.Length == 0) return 0;
             int size = Marshal.SizeOf(typeof(Native.INPUT));
-            const int chunk = 24;
+            const int chunk = 12;
+            int sentChars = 0;
             for (int start = 0; start < clean.Length; start += chunk)
             {
+                if (liveGuard && (Native.GetForegroundWindow() != target || ShortcutModifierDown())) break;
                 int end = Math.Min(clean.Length, start + chunk);
                 var inputs = new List<Native.INPUT>((end - start) * 2);
                 for (int i = start; i < end; i++)
@@ -136,19 +163,22 @@ namespace Yappity
                     inputs.Add(Unicode(clean[i], true));
                 }
                 uint sent = Native.SendInput((uint)inputs.Count, inputs.ToArray(), size);
-                if (sent != inputs.Count) return false;
+                sentChars += (int)(sent / 2);
+                if (sent != inputs.Count) break;
                 if (end < clean.Length) await Task.Delay(15);
             }
-            return true;
+            return sentChars;
         }
 
-        static async Task<bool> Backspaces(int count)
+        static async Task<int> BackspacesSafe(IntPtr target, int count, bool liveGuard)
         {
-            if (count <= 0) return true;
+            if (count <= 0) return 0;
             int size = Marshal.SizeOf(typeof(Native.INPUT));
-            const int chunk = 24;
+            const int chunk = 12;
+            int deleted = 0;
             for (int done = 0; done < count; done += chunk)
             {
+                if (liveGuard && (Native.GetForegroundWindow() != target || ShortcutModifierDown())) break;
                 int n = Math.Min(chunk, count - done);
                 var inputs = new Native.INPUT[n * 2];
                 for (int i = 0; i < n; i++)
@@ -157,10 +187,11 @@ namespace Yappity
                     inputs[i * 2 + 1] = Key(VK_BACK, true);
                 }
                 uint sent = Native.SendInput((uint)inputs.Length, inputs, size);
-                if (sent != inputs.Length) return false;
+                deleted += (int)(sent / 2);
+                if (sent != inputs.Length) break;
                 if (done + n < count) await Task.Delay(10);
             }
-            return true;
+            return deleted;
         }
 
         static Native.INPUT Unicode(char c, bool up)

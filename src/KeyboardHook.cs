@@ -91,7 +91,7 @@ namespace Yappity
             }
             else if (vk == 0xA2 && up) altGrCtrl = false;
 
-            if (held && vk != Vk && !Down(Vk)) { held = false; tapPending = false; }
+            if (held && !(vk == Vk && up) && !Down(Vk)) { held = false; tapPending = false; }
 
             if (up && vk == swallowUpVk) { swallowUpVk = -1; return true; }
 

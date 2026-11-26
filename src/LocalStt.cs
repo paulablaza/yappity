@@ -172,6 +172,7 @@ namespace Yappity
         // ---- Download and checksum verification ----
 
         static readonly HttpClient Http = CreateHttp();
+        static readonly SemaphoreSlim DownloadGate = new SemaphoreSlim(1, 1);
 
         static HttpClient CreateHttp()
         {
@@ -185,15 +186,34 @@ namespace Yappity
         public static async Task EnsureDownloaded(string id, Action<string> status, CancellationToken ct)
         {
             if (!IsSupported(id)) return;
-            Directory.CreateDirectory(Store.ModelsDir);
-            if (!IsRuntimeReady()) await DownloadRuntime(status, ct);
-            if (!IsDownloaded(id)) await DownloadModel(id, status, ct);
+            await DownloadGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                Directory.CreateDirectory(Store.ModelsDir);
+                CleanupStaleTempDirs();
+                if (!IsRuntimeReady()) await DownloadRuntime(status, ct).ConfigureAwait(false);
+                if (!IsDownloaded(id)) await DownloadModel(id, status, ct).ConfigureAwait(false);
+            }
+            finally { DownloadGate.Release(); }
+        }
+
+        static void CleanupStaleTempDirs()
+        {
+            try
+            {
+                foreach (string d in Directory.GetDirectories(Store.ModelsDir))
+                {
+                    string name = Path.GetFileName(d);
+                    if (name.Contains(".tmp.") || name.Contains(".bak.") || name.EndsWith(".tmp", StringComparison.Ordinal))
+                        DeleteDir(d);
+                }
+            }
+            catch (Exception) { }
         }
 
         static async Task DownloadRuntime(Action<string> status, CancellationToken ct)
         {
-            string tmp = RuntimeDir + ".tmp";
-            DeleteDir(tmp);
+            string tmp = RuntimeDir + ".tmp." + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(tmp);
             string whl = Path.Combine(tmp, "moonshine.whl");
             try
@@ -234,8 +254,7 @@ namespace Yappity
             string baseUrl = id == "tiny" ? TinyBaseUrl : SmallBaseUrl;
             ModelFile[] files = id == "tiny" ? TinyFiles : SmallFiles;
             string dest = ModelDir(id);
-            string tmp = dest + ".tmp";
-            DeleteDir(tmp);
+            string tmp = dest + ".tmp." + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(tmp);
 
             long totalAll = 0;
@@ -321,8 +340,23 @@ namespace Yappity
 
         static void ReplaceDir(string tmp, string dest)
         {
-            DeleteDir(dest);
-            Directory.Move(tmp, dest);
+            string backup = null;
+            if (Directory.Exists(dest))
+            {
+                backup = dest + ".bak." + Guid.NewGuid().ToString("N");
+                Directory.Move(dest, backup);
+            }
+            try
+            {
+                Directory.Move(tmp, dest);
+            }
+            catch (Exception)
+            {
+                if (backup != null && !Directory.Exists(dest) && Directory.Exists(backup))
+                    try { Directory.Move(backup, dest); } catch (Exception) { }
+                throw;
+            }
+            if (backup != null) DeleteDir(backup);
         }
 
         static void DeleteDir(string path)
@@ -336,6 +370,7 @@ namespace Yappity
         static bool dllsLoaded;
         static int transcriber = -1;
         static string loadedId;
+        public static string LastError { get; private set; }
 
         static void EnsureDlls()
         {
@@ -343,31 +378,52 @@ namespace Yappity
             string dir = RuntimeDir;
             Native.SetDllDirectory(dir);
             IntPtr ort = Native.LoadLibrary(Path.Combine(dir, "onnxruntime.dll"));
+            if (ort == IntPtr.Zero)
+                throw new InvalidOperationException("Could not load onnxruntime.dll (error " + Marshal.GetLastWin32Error() + ").");
             IntPtr ms = Native.LoadLibrary(Path.Combine(dir, "moonshine.dll"));
-            if (ort == IntPtr.Zero || ms == IntPtr.Zero)
-                throw new InvalidOperationException("Could not load Moonshine runtime DLLs (error " + Marshal.GetLastWin32Error() + ").");
+            if (ms == IntPtr.Zero)
+            {
+                int err = Marshal.GetLastWin32Error();
+                Native.FreeLibrary(ort);
+                throw new InvalidOperationException("Could not load moonshine.dll (error " + err + ").");
+            }
             dllsLoaded = true;
         }
 
         public static bool EnsureLoaded(string id)
         {
-            if (!IsDownloaded(id)) return false;
+            if (!IsDownloaded(id))
+            {
+                LastError = DisplayName(id) + " isn't downloaded yet.";
+                return false;
+            }
             lock (Gate)
             {
                 if (transcriber >= 0 && loadedId == id) return true;
                 UnloadLocked();
-                EnsureDlls();
-                byte[] pathBytes = Encoding.UTF8.GetBytes(ModelDir(id) + "\0");
-                uint arch = id == "small" ? ArchSmallStreaming : ArchTinyStreaming;
-                int h = moonshine_load_transcriber_from_files(pathBytes, arch, IntPtr.Zero, 0, HeaderVersion);
-                if (h < 0)
+                try
                 {
-                    Store.Log("Moonshine failed to load " + id + ": error " + h);
+                    EnsureDlls();
+                    byte[] pathBytes = Encoding.UTF8.GetBytes(ModelDir(id) + "\0");
+                    uint arch = id == "small" ? ArchSmallStreaming : ArchTinyStreaming;
+                    int h = moonshine_load_transcriber_from_files(pathBytes, arch, IntPtr.Zero, 0, HeaderVersion);
+                    if (h < 0)
+                    {
+                        LastError = "Moonshine failed to load " + id + " (error " + h + ").";
+                        Store.Log(LastError);
+                        return false;
+                    }
+                    transcriber = h;
+                    loadedId = id;
+                    LastError = null;
+                    return true;
+                }
+                catch (Exception e)
+                {
+                    LastError = e.Message;
+                    Store.Log("Moonshine load failed: " + e.Message);
                     return false;
                 }
-                transcriber = h;
-                loadedId = id;
-                return true;
             }
         }
 
@@ -389,23 +445,30 @@ namespace Yappity
         public static string TranscribeWav(string id, byte[] wav)
         {
             if (wav == null || wav.Length <= 44) return "";
-            if (!EnsureLoaded(id)) return "";
+            if (!EnsureLoaded(id))
+                throw new InvalidOperationException(LastError ?? "Could not load Moonshine.");
             lock (Gate)
             {
-                if (transcriber < 0) return "";
+                if (transcriber < 0)
+                    throw new InvalidOperationException(LastError ?? "Moonshine isn't loaded.");
                 int st = moonshine_create_stream(transcriber, 0);
-                if (st < 0) return "";
+                if (st < 0)
+                    throw new InvalidOperationException("Moonshine could not start stream (error " + st + ").");
                 try
                 {
-                    if (moonshine_start_stream(transcriber, st) != 0) return "";
+                    int rc = moonshine_start_stream(transcriber, st);
+                    if (rc != 0) throw new InvalidOperationException("Moonshine stream start failed (error " + rc + ").");
                     int samples = (wav.Length - 44) / 2;
                     float[] f = new float[samples];
                     for (int i = 0; i < samples; i++)
                         f[i] = BitConverter.ToInt16(wav, 44 + i * 2) / 32768f;
-                    moonshine_transcribe_add_audio_to_stream(transcriber, st, f, (ulong)samples, Recorder.SampleRate, 0);
-                    moonshine_stop_stream(transcriber, st);
+                    rc = moonshine_transcribe_add_audio_to_stream(transcriber, st, f, (ulong)samples, Recorder.SampleRate, 0);
+                    if (rc != 0) throw new InvalidOperationException("Moonshine audio feed failed (error " + rc + ").");
+                    rc = moonshine_stop_stream(transcriber, st);
+                    if (rc != 0) throw new InvalidOperationException("Moonshine stream stop failed (error " + rc + ").");
                     IntPtr tp;
-                    if (moonshine_transcribe_stream(transcriber, st, 0, out tp) != 0) return "";
+                    rc = moonshine_transcribe_stream(transcriber, st, 0, out tp);
+                    if (rc != 0) throw new InvalidOperationException("Moonshine transcription failed (error " + rc + ").");
                     return ReadTranscript(tp);
                 }
                 finally { moonshine_free_stream(transcriber, st); }
@@ -414,16 +477,17 @@ namespace Yappity
 
         // ---- Live streaming session ----
 
-        public static StreamSession StartSession(string id, Action<string> onPartial)
+        public static StreamSession StartSession(string id, Action<string> onPartial, Action<string> onError)
         {
             if (!IsDownloaded(id)) return null;
-            return new StreamSession(id, onPartial);
+            return new StreamSession(id, onPartial, onError);
         }
 
         internal sealed class StreamSession
         {
             readonly string modelId;
             readonly Action<string> onPartial;
+            readonly Action<string> onError;
             readonly object qLock = new object();
             readonly Queue<float[]> pending = new Queue<float[]>();
             readonly AutoResetEvent wake = new AutoResetEvent(false);
@@ -431,11 +495,13 @@ namespace Yappity
             volatile bool stopping;
             volatile bool cancelled;
             string latest = "";
+            public string Error { get; private set; }
 
-            public StreamSession(string id, Action<string> onPartial)
+            public StreamSession(string id, Action<string> onPartial, Action<string> onError)
             {
                 modelId = id;
                 this.onPartial = onPartial;
+                this.onError = onError;
                 worker = new Thread(Run);
                 worker.IsBackground = true;
                 worker.Name = "Yappity Moonshine";
@@ -469,23 +535,34 @@ namespace Yappity
 
             void Run()
             {
-                if (!EnsureLoaded(modelId)) return;
-                int handle;
+                int handle = -1;
                 int stream = -1;
-                lock (Gate)
-                {
-                    handle = transcriber;
-                    if (handle >= 0) stream = moonshine_create_stream(handle, 0);
-                    if (stream >= 0 && moonshine_start_stream(handle, stream) != 0)
-                    {
-                        moonshine_free_stream(handle, stream);
-                        stream = -1;
-                    }
-                }
-                if (stream < 0) return;
-
                 try
                 {
+                    if (!EnsureLoaded(modelId))
+                    {
+                        Error = LastError ?? "Could not load Moonshine.";
+                        if (onError != null) onError(Error);
+                        return;
+                    }
+                    lock (Gate)
+                    {
+                        handle = transcriber;
+                        if (handle >= 0) stream = moonshine_create_stream(handle, 0);
+                        if (stream >= 0 && moonshine_start_stream(handle, stream) != 0)
+                        {
+                            moonshine_free_stream(handle, stream);
+                            stream = -1;
+                        }
+                    }
+                    if (stream < 0)
+                    {
+                        Error = "Moonshine stream could not start.";
+                        Store.Log(Error);
+                        if (onError != null) onError(Error);
+                        return;
+                    }
+
                     var sw = Stopwatch.StartNew();
                     bool addedSinceTranscribe = false;
                     while (!stopping)
@@ -516,13 +593,21 @@ namespace Yappity
                         }
                     }
                 }
-                catch (Exception e) { Store.Log("Moonshine stream error: " + e.Message); }
+                catch (Exception e)
+                {
+                    Error = e.Message;
+                    Store.Log("Moonshine stream error: " + e.Message);
+                    if (onError != null) onError(Error);
+                }
                 finally
                 {
-                    lock (Gate)
+                    if (stream >= 0)
                     {
-                        if (transcriber == handle)
-                            try { moonshine_free_stream(handle, stream); } catch (Exception) { }
+                        lock (Gate)
+                        {
+                            if (transcriber == handle)
+                                try { moonshine_free_stream(handle, stream); } catch (Exception) { }
+                        }
                     }
                 }
             }
