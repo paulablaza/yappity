@@ -770,7 +770,7 @@ namespace Yappity
             string latestCommitted = "";
             string latestTentative = "";
             string latest = "";
-            float envPeak = 0.25f;
+            float envRms = 0.020f;
             public string Error { get; private set; }
 
             public StreamSession(string id, Action<string, string> onPartial, Action<string> onStatus, Action<string> onError)
@@ -791,23 +791,22 @@ namespace Yappity
                 if (stopping || pcm == null || pcm.Length < 2) return;
                 int n = pcm.Length / 2;
                 var f = new float[n];
-                float chunkPeak = 0;
+                double sq = 0;
                 for (int i = 0; i < n; i++)
                 {
                     float v = (short)(pcm[i * 2] | (pcm[i * 2 + 1] << 8)) / 32768f;
-                    float a = v < 0 ? -v : v;
-                    if (a > chunkPeak) chunkPeak = a;
+                    sq += v * v;
                     f[i] = v;
                 }
-                if (chunkPeak > 0.002f)
+                // Slow RMS leveling capped at 3x: keeps quiet voices clear without pumping background music/noise up to VAD saturation.
+                float rms = (float)Math.Sqrt(sq / n);
+                if (rms > 0.006f)
+                    envRms = rms > envRms ? (envRms * 0.85f + rms * 0.15f) : (envRms * 0.985f + rms * 0.015f);
+                float gain = Math.Min(3.0f, Math.Max(1.0f, 0.055f / Math.Max(0.015f, envRms)));
+                if (gain > 1.01f)
                 {
-                    envPeak = chunkPeak > envPeak ? (envPeak * 0.4f + chunkPeak * 0.6f) : (envPeak * 0.96f + chunkPeak * 0.04f);
-                    if (envPeak < 0.25f)
-                    {
-                        float gain = Math.Min(10f, 0.35f / Math.Max(0.01f, envPeak));
-                        for (int i = 0; i < n; i++)
-                            f[i] = ClampSample(f[i] * gain);
-                    }
+                    for (int i = 0; i < n; i++)
+                        f[i] = ClampSample(f[i] * gain);
                 }
                 lock (qLock) { pending.Enqueue(f); }
                 wake.Set();
