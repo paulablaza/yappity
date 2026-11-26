@@ -157,10 +157,13 @@ namespace Yappity
         static string ActiveRuntimeDir()
         {
             if (HasRuntimeDlls(BundledRuntimeDir)) return BundledRuntimeDir;
-            if (!StoreApp.IsPackaged && File.Exists(Path.Combine(RuntimeDir, ".ready")) && HasRuntimeDlls(RuntimeDir))
+            if (!StoreApp.IsPackaged && HasRuntimeDlls(RuntimeDir) &&
+                (dllsLoaded || File.Exists(Path.Combine(RuntimeDir, ".ready"))))
                 return RuntimeDir;
             return null;
         }
+
+        public static bool IsBusy { get { return Interlocked.CompareExchange(ref activeOps, 0, 0) > 0; } }
 
         public static bool IsRuntimeReady()
         {
@@ -281,6 +284,7 @@ namespace Yappity
 
         public static void CleanupUnusedRuntimeOnStartup()
         {
+            CleanupStaleTempDirs();
             if (!IsDownloaded("tiny") && !IsDownloaded("small") && Directory.Exists(RuntimeDir))
                 DeleteDir(RuntimeDir);
         }
@@ -427,8 +431,10 @@ namespace Yappity
 
         public static long DeleteModel(string id)
         {
+            if (IsBusy)
+                throw new InvalidOperationException("Finish recording before removing a local model.");
             long freed = DirBytes(ModelDir(id));
-            if (loadedId == id) Unload();
+            UnloadIf(id);
             string dir = ModelDir(id);
             if (dir != null) DeleteDir(dir);
             if (!IsDownloaded("tiny") && !IsDownloaded("small") && !HasRuntimeDlls(BundledRuntimeDir))
@@ -438,16 +444,8 @@ namespace Yappity
                     freed += DirBytes(RuntimeDir);
                     DeleteDir(RuntimeDir);
                 }
-                else
-                {
-                    // Runtime DLLs are still mapped in this process; clear .ready so unused runtime is cleaned on next launch.
-                    try
-                    {
-                        string marker = Path.Combine(RuntimeDir, ".ready");
-                        if (File.Exists(marker)) File.Delete(marker);
-                    }
-                    catch (Exception) { }
-                }
+                // If DLLs are already loaded in this process, keep RuntimeDir + .ready intact so
+                // same-session reinstalls succeed without touching locked files; CleanupUnusedRuntimeOnStartup deletes it on next launch.
             }
             return freed;
         }
@@ -481,6 +479,7 @@ namespace Yappity
         // ---- Native transcriber management ----
 
         static readonly object Gate = new object();
+        static int activeOps;
         static bool dllsLoaded;
         static int transcriber = -1;
         static string loadedId;
@@ -548,6 +547,11 @@ namespace Yappity
             lock (Gate) { UnloadLocked(); }
         }
 
+        public static void UnloadIf(string id)
+        {
+            lock (Gate) { if (loadedId == id) UnloadLocked(); }
+        }
+
         static void UnloadLocked()
         {
             if (transcriber >= 0)
@@ -563,32 +567,57 @@ namespace Yappity
             if (wav == null || wav.Length <= 44) return "";
             if (!EnsureLoaded(id))
                 throw new InvalidOperationException(LastError ?? "Could not load Moonshine.");
-            lock (Gate)
+            Interlocked.Increment(ref activeOps);
+            try
             {
-                if (transcriber < 0)
-                    throw new InvalidOperationException(LastError ?? "Moonshine isn't loaded.");
-                int st = moonshine_create_stream(transcriber, 0);
-                if (st < 0)
-                    throw new InvalidOperationException("Moonshine could not start stream (error " + st + ").");
-                try
+                lock (Gate)
                 {
-                    int rc = moonshine_start_stream(transcriber, st);
-                    if (rc != 0) throw new InvalidOperationException("Moonshine stream start failed (error " + rc + ").");
-                    int samples = (wav.Length - 44) / 2;
-                    float[] f = new float[samples];
-                    for (int i = 0; i < samples; i++)
-                        f[i] = BitConverter.ToInt16(wav, 44 + i * 2) / 32768f;
-                    rc = moonshine_transcribe_add_audio_to_stream(transcriber, st, f, (ulong)samples, Recorder.SampleRate, 0);
-                    if (rc != 0) throw new InvalidOperationException("Moonshine audio feed failed (error " + rc + ").");
-                    rc = moonshine_stop_stream(transcriber, st);
-                    if (rc != 0) throw new InvalidOperationException("Moonshine stream stop failed (error " + rc + ").");
-                    IntPtr tp;
-                    rc = moonshine_transcribe_stream(transcriber, st, 0, out tp);
-                    if (rc != 0) throw new InvalidOperationException("Moonshine transcription failed (error " + rc + ").");
-                    return ReadTranscript(tp);
+                    if (transcriber < 0)
+                        throw new InvalidOperationException(LastError ?? "Moonshine isn't loaded.");
+                    int st = moonshine_create_stream(transcriber, 0);
+                    if (st < 0)
+                        throw new InvalidOperationException("Moonshine could not start stream (error " + st + ").");
+                    try
+                    {
+                        int rc = moonshine_start_stream(transcriber, st);
+                        if (rc != 0) throw new InvalidOperationException("Moonshine stream start failed (error " + rc + ").");
+                        int samples = (wav.Length - 44) / 2;
+                        float[] f = new float[samples];
+                        float peak = 0;
+                        for (int i = 0; i < samples; i++)
+                        {
+                            float v = BitConverter.ToInt16(wav, 44 + i * 2) / 32768f;
+                            float a = v < 0 ? -v : v;
+                            if (a > peak) peak = a;
+                            f[i] = v;
+                        }
+                        // Gently lift quiet mic recordings so Moonshine's VAD catches soft speech.
+                        if (peak > 0.002f && peak < 0.25f)
+                        {
+                            float gain = Math.Min(10f, 0.35f / peak);
+                            for (int i = 0; i < samples; i++)
+                                f[i] = ClampSample(f[i] * gain);
+                        }
+                        rc = moonshine_transcribe_add_audio_to_stream(transcriber, st, f, (ulong)samples, Recorder.SampleRate, 0);
+                        if (rc != 0) throw new InvalidOperationException("Moonshine audio feed failed (error " + rc + ").");
+                        rc = moonshine_stop_stream(transcriber, st);
+                        if (rc != 0) throw new InvalidOperationException("Moonshine stream stop failed (error " + rc + ").");
+                        IntPtr tp;
+                        rc = moonshine_transcribe_stream(transcriber, st, 0, out tp);
+                        if (rc != 0) throw new InvalidOperationException("Moonshine transcription failed (error " + rc + ").");
+                        return ReadTranscript(tp);
+                    }
+                    finally { moonshine_free_stream(transcriber, st); }
                 }
-                finally { moonshine_free_stream(transcriber, st); }
             }
+            finally { Interlocked.Decrement(ref activeOps); }
+        }
+
+        static float ClampSample(float v)
+        {
+            if (v > 0.98f) return 0.98f;
+            if (v < -0.98f) return -0.98f;
+            return v;
         }
 
         // ---- Live streaming session ----
@@ -614,6 +643,7 @@ namespace Yappity
             string latestCommitted = "";
             string latestTentative = "";
             string latest = "";
+            float envPeak = 0.25f;
             public string Error { get; private set; }
 
             public StreamSession(string id, Action<string, string> onPartial, Action<string> onStatus, Action<string> onError)
@@ -622,6 +652,7 @@ namespace Yappity
                 this.onPartial = onPartial;
                 this.onStatus = onStatus;
                 this.onError = onError;
+                Interlocked.Increment(ref activeOps);
                 worker = new Thread(Run);
                 worker.IsBackground = true;
                 worker.Name = "Yappity Moonshine";
@@ -634,8 +665,24 @@ namespace Yappity
                 if (stopping || pcm == null || pcm.Length < 2) return;
                 int n = pcm.Length / 2;
                 var f = new float[n];
+                float chunkPeak = 0;
                 for (int i = 0; i < n; i++)
-                    f[i] = (short)(pcm[i * 2] | (pcm[i * 2 + 1] << 8)) / 32768f;
+                {
+                    float v = (short)(pcm[i * 2] | (pcm[i * 2 + 1] << 8)) / 32768f;
+                    float a = v < 0 ? -v : v;
+                    if (a > chunkPeak) chunkPeak = a;
+                    f[i] = v;
+                }
+                if (chunkPeak > 0.002f)
+                {
+                    envPeak = chunkPeak > envPeak ? (envPeak * 0.4f + chunkPeak * 0.6f) : (envPeak * 0.96f + chunkPeak * 0.04f);
+                    if (envPeak < 0.25f)
+                    {
+                        float gain = Math.Min(10f, 0.35f / Math.Max(0.01f, envPeak));
+                        for (int i = 0; i < n; i++)
+                            f[i] = ClampSample(f[i] * gain);
+                    }
+                }
                 lock (qLock) { pending.Enqueue(f); }
                 wake.Set();
             }
@@ -688,13 +735,15 @@ namespace Yappity
 
                     var sw = Stopwatch.StartNew();
                     bool addedSinceTranscribe = false;
+                    bool firstPartialPending = cold;
                     while (!stopping)
                     {
                         wake.WaitOne(160);
                         if (cancelled) break;
                         if (Drain(handle, stream)) addedSinceTranscribe = true;
-                        if (addedSinceTranscribe && sw.ElapsedMilliseconds >= 260)
+                        if (addedSinceTranscribe && (firstPartialPending || sw.ElapsedMilliseconds >= 260))
                         {
+                            firstPartialPending = false;
                             addedSinceTranscribe = false;
                             sw.Restart();
                             UpdatePartial(handle, stream);
@@ -732,6 +781,7 @@ namespace Yappity
                                 try { moonshine_free_stream(handle, stream); } catch (Exception) { }
                         }
                     }
+                    Interlocked.Decrement(ref activeOps);
                 }
             }
 

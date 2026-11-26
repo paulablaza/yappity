@@ -145,7 +145,7 @@ namespace Yappity
             Content = root;
 
             SourceInitialized += delegate { StyleTitleBar(); };
-            Closed += delegate { settings.StopCapture(); settings.FlushSave(); settings.CancelLocalDownload(); history.StopAudio(); CloseSetup(); };
+            Closed += delegate { settings.StopCapture(); settings.FlushSave(); settings.CancelLocalDownload(); settings.DetachEvents(); history.StopAudio(); CloseSetup(); };
         }
 
         // One click switches between light and dark. The icon shows what you'll get.
@@ -722,6 +722,7 @@ namespace Yappity
         readonly DispatcherTimer saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         CancellationTokenSource localCts;
         string downloadingId;
+        DateTime downloadStartedUtc;
         int shortcutVk, shortcutMods;
         bool capturing, loading;
 
@@ -1022,6 +1023,7 @@ namespace Yappity
             };
             WireModelRow(tinyRow);
             WireModelRow(smallRow);
+            app.StateChanged += OnAppStateChanged;
             installTinyAlert.Click += delegate { StartLocalDownload("tiny"); };
             liveWords.Changed += delegate
             {
@@ -1525,17 +1527,34 @@ namespace Yappity
             return null;
         }
 
+        void OnAppStateChanged()
+        {
+            Dispatcher.BeginInvoke((Action)delegate { RefreshLocalUi(); });
+        }
+
+        public void DetachEvents()
+        {
+            app.StateChanged -= OnAppStateChanged;
+        }
+
         void WireModelRow(ModelRow row)
         {
             row.PrimaryBtn.Click += delegate
             {
                 if (downloadingId == row.Id && localCts != null)
                 {
+                    // Debounce double-click on Install so the second click doesn't trigger Cancel immediately.
+                    if ((DateTime.UtcNow - downloadStartedUtc).TotalMilliseconds < 500) return;
                     localCts.Cancel();
                     return;
                 }
                 if (LocalStt.IsDownloaded(row.Id))
                 {
+                    if (app.IsBusyOrRecording)
+                    {
+                        SetLocalStatus("Finish recording before changing local models.", K.Muted);
+                        return;
+                    }
                     if (app.Settings.LocalModel == row.Id)
                     {
                         app.Settings.LocalModel = "";
@@ -1563,7 +1582,14 @@ namespace Yappity
             row.RemoveBtn.Click += delegate
             {
                 if (!LocalStt.IsDownloaded(row.Id)) return;
-                long freed = LocalStt.DeleteModel(row.Id);
+                if (app.IsBusyOrRecording)
+                {
+                    SetLocalStatus("Finish recording before removing a local model.", K.Muted);
+                    return;
+                }
+                long freed;
+                try { freed = LocalStt.DeleteModel(row.Id); }
+                catch (Exception e) { SetLocalStatus(e.Message, K.Danger); return; }
                 if (app.Settings.LocalModel == row.Id)
                 {
                     string other = row.Id == "tiny" ? "small" : "tiny";
@@ -1613,6 +1639,7 @@ namespace Yappity
             bool otherDownloading = localCts != null && downloadingId != row.Id;
             bool ready = LocalStt.IsDownloaded(row.Id);
             bool active = ready && app.Settings.LocalModel == row.Id;
+            bool sttBusy = app.IsBusyOrRecording;
             string ram = row.Id == "tiny" ? "~120 MB RAM" : "~400 MB RAM";
             string lead = row.Id == "tiny" ? "Fast English live words & offline backup" : "More accurate English live words & offline backup";
 
@@ -1643,9 +1670,9 @@ namespace Yappity
             {
                 row.PrimaryBtn.Primary = false;
                 row.PrimaryBtn.Text = active ? "Turn off" : "Use";
-                row.PrimaryBtn.IsEnabled = !otherDownloading;
+                row.PrimaryBtn.IsEnabled = !otherDownloading && !sttBusy;
                 row.RemoveBtn.Text = "Remove";
-                row.RemoveBtn.IsEnabled = !otherDownloading;
+                row.RemoveBtn.IsEnabled = !otherDownloading && !sttBusy;
                 row.RemoveBtn.Visibility = Visibility.Visible;
             }
             else
@@ -1663,6 +1690,7 @@ namespace Yappity
             var cts = new CancellationTokenSource();
             localCts = cts;
             downloadingId = id;
+            downloadStartedUtc = DateTime.UtcNow;
             SetLocalStatus("", K.Muted);
             var row = RowFor(id);
             RefreshLocalUi();
@@ -1680,12 +1708,20 @@ namespace Yappity
                 {
                     localCts = null;
                     downloadingId = null;
+                    saveTimer.Stop();
                     app.Settings.LocalModel = id;
+                    app.Settings.LiveWords = liveWords.IsOn ? "bubble" : "off";
+                    app.Settings.LocalOnly = localOnly.IsOn;
                     app.ApplySettings();
                     if (row != null) row.SetProgress(0, null, K.Muted);
                     RefreshLocalUi();
                     RefreshCleanupVisibility();
-                    SetLocalStatus(LocalStt.DisplayName(id) + " is installed and active.", K.Success);
+                    SetLocalStatus(LocalStt.DisplayName(id) + " is installed and ready.", K.Success);
+                    // Pre-warm Moonshine in background so first live-word yap responds immediately; trimTimer unloads if idle.
+                    var ignored = System.Threading.Tasks.Task.Run(delegate { LocalStt.EnsureLoaded(id); }).ContinueWith(delegate
+                    {
+                        Dispatcher.BeginInvoke((Action)delegate { app.ScheduleTrimPublic(); });
+                    });
                 }
             }
             catch (OperationCanceledException)

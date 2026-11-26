@@ -25,6 +25,7 @@ namespace Yappity
         public readonly WordBook Words;
         public Action<string, string> TestYapCompleted;
         public Action<string> TestYapState;
+        public event Action StateChanged;
         public Updater.UpdateInfo AvailableUpdate { get; private set; }
 
         readonly NotifyIcon tray = new NotifyIcon();
@@ -542,6 +543,18 @@ namespace Yappity
             carriedPcm.Write(chunk, 0, chunk.Length);
         }
 
+        public bool IsBusyOrRecording
+        {
+            get { return IsRecordingOrSwitching() || busy > 0 || LocalStt.IsBusy; }
+        }
+
+        void NotifyStateChanged()
+        {
+            if (StateChanged != null) StateChanged();
+        }
+
+        public void ScheduleTrimPublic() { ScheduleTrim(); }
+
         bool IsRecordingOrSwitching()
         {
             if (recorder.IsRecording || starting) return true;
@@ -663,6 +676,7 @@ namespace Yappity
             }
             maxTimer.Start();
             if (idx > 0) overlay.ShowNote("Using " + MicDisplayName(names[idx]));
+            NotifyStateChanged();
         }
 
         void OnLiveError(LiveState ls, string err)
@@ -745,6 +759,7 @@ namespace Yappity
             overlay.ShowMessage(failureMsg, bubbleColor, 4000);
             if (TestYapCompleted != null) TestYapCompleted(null, failureMsg);
             else if (TestYapState != null) TestYapState("cancelled");
+            NotifyStateChanged();
         }
 
         // Throws the recording away (Esc, or the key was part of a normal shortcut).
@@ -779,6 +794,7 @@ namespace Yappity
                 micSwitching = false;
                 micNames = null;
             }
+            NotifyStateChanged();
         }
 
         async void Finish()
@@ -836,6 +852,7 @@ namespace Yappity
                 overlay.HideNow();
                 SetTray(busy > 0 ? workingIcon : idleIcon);
                 if (TestYapState != null) TestYapState("silence");
+                NotifyStateChanged();
                 return;
             }
             if (Recorder.Peak(pcm) < SilencePeak)
@@ -844,6 +861,7 @@ namespace Yappity
                 overlay.ShowMessage("Didn't hear anything. Is your mic on?", Bubble.Grey, 2200);
                 SetTray(busy > 0 ? workingIcon : idleIcon);
                 if (TestYapState != null) TestYapState("silence");
+                NotifyStateChanged();
                 return;
             }
 
@@ -1000,6 +1018,7 @@ namespace Yappity
                 busy--;
                 if (!recorder.IsRecording) SetTray(busy > 0 ? workingIcon : idleIcon);
                 ScheduleTrim();
+                NotifyStateChanged();
             }
         }
 

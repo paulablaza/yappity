@@ -40,6 +40,7 @@ namespace Yappity
         double voice;      // smoothed loudness, drives her mouth
         int talkFrame = -1;
 
+        readonly Grid root = new Grid();
         readonly Border pill = new Border();
         readonly ScaleTransform pillScale = new ScaleTransform(1, 1);
         readonly Image figure = new Image { Height = FigureHeight, VerticalAlignment = VerticalAlignment.Bottom };
@@ -50,12 +51,16 @@ namespace Yappity
         readonly StackPanel dots = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         readonly TextBlock label = new TextBlock();
         readonly TextBlock note = new TextBlock();
-        readonly Border livePanel = new Border();
+        readonly Border liveCard = new Border();
+        readonly ScrollViewer liveScroll = new ScrollViewer();
         readonly TextBlock live = new TextBlock();
         readonly System.Windows.Documents.Run liveCommitted = new System.Windows.Documents.Run();
         readonly System.Windows.Documents.Run liveTentative = new System.Windows.Documents.Run();
         bool hasLiveWords;
         bool showingHint;
+        bool cardAbove;
+        HorizontalAlignment cardAlign = HorizontalAlignment.Center;
+        bool hasCardLayout;
         readonly DispatcherTimer frame = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         readonly DispatcherTimer hideTimer = new DispatcherTimer();
         readonly Stopwatch sinceSw = new Stopwatch();
@@ -82,20 +87,48 @@ namespace Yappity
             SizeToContent = SizeToContent.WidthAndHeight;
             Focusable = false;
 
-            pill.CornerRadius = new CornerRadius(22);
+            // Back layer: separate soft gray live-text card stacked behind the pill.
+            liveCommitted.Foreground = new SolidColorBrush(Color.FromRgb(246, 246, 250));
+            liveTentative.Foreground = new SolidColorBrush(Color.FromRgb(185, 187, 204));
+            live.FontFamily = K.Font;
+            live.FontSize = 13.5;
+            live.LineHeight = 19;
+            live.TextWrapping = TextWrapping.Wrap;
+            live.MaxWidth = 400;
+            live.Inlines.Add(liveCommitted);
+            live.Inlines.Add(liveTentative);
+            TextOptions.SetTextFormattingMode(live, TextFormattingMode.Display);
+
+            liveScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+            liveScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            liveScroll.MaxHeight = 76; // 4 lines at 19pt before scrolling smoothly
+            liveScroll.Focusable = false;
+            liveScroll.Content = live;
+
+            liveCard.Background = new SolidColorBrush(Color.FromArgb(242, 46, 46, 54));
+            liveCard.BorderBrush = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255));
+            liveCard.BorderThickness = new Thickness(1);
+            liveCard.CornerRadius = new CornerRadius(18);
+            liveCard.Effect = K.Shadow(18, 0.35);
+            liveCard.MinWidth = 330;
+            liveCard.Visibility = Visibility.Collapsed;
+            liveCard.Child = liveScroll;
+            Panel.SetZIndex(liveCard, 0);
+
+            // Front layer: normal Yappity pill untouched.
+            pill.CornerRadius = new CornerRadius(25);
             pill.MinHeight = 50;
-            pill.Padding = new Thickness(0);
+            pill.Padding = new Thickness(6, 0, 20, 0);
             pill.Background = new SolidColorBrush(Color.FromArgb(242, 22, 22, 26));
-            pill.BorderBrush = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255));
+            pill.BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
             pill.BorderThickness = new Thickness(1);
             pill.Effect = K.Shadow(26, 0.45);
             pill.Cursor = Cursors.SizeAll;
-            // Room above for her head poking out, and around for the shadow.
-            pill.Margin = new Thickness(26, 34, 26, 32);
             pill.RenderTransform = pillScale;
             pill.RenderTransformOrigin = new Point(0.5, 0.5);
+            Panel.SetZIndex(pill, 1);
 
-            // She stands on the left edge of the top recording bar and pokes out above it.
+            // She stands on the bottom edge of the pill and pokes out above it.
             var tg = new TransformGroup();
             tg.Children.Add(figureScale);
             tg.Children.Add(figureMove);
@@ -128,40 +161,21 @@ namespace Yappity
             note.Visibility = Visibility.Collapsed;
             TextOptions.SetTextFormattingMode(note, TextFormattingMode.Display);
 
-            liveCommitted.Foreground = new SolidColorBrush(Color.FromRgb(245, 245, 248));
-            liveTentative.Foreground = new SolidColorBrush(Color.FromRgb(172, 174, 192));
-            live.FontFamily = K.Font;
-            live.FontSize = 13.5;
-            live.LineHeight = 19;
-            live.TextWrapping = TextWrapping.Wrap;
-            live.TextTrimming = TextTrimming.CharacterEllipsis;
-            live.MaxWidth = 420;
-            live.MaxHeight = 60; // up to 3 lines cleanly separated under the recording bar
-            live.Inlines.Add(liveCommitted);
-            live.Inlines.Add(liveTentative);
-            TextOptions.SetTextFormattingMode(live, TextFormattingMode.Display);
-
-            livePanel.Background = new SolidColorBrush(Color.FromArgb(72, 0, 0, 0));
-            livePanel.BorderBrush = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255));
-            livePanel.BorderThickness = new Thickness(0, 1, 0, 0);
-            livePanel.CornerRadius = new CornerRadius(0, 0, 21, 21);
-            livePanel.Padding = new Thickness(16, 10, 16, 12);
-            livePanel.Visibility = Visibility.Collapsed;
-            livePanel.Child = live;
-
-            var topBar = new StackPanel { Orientation = Orientation.Horizontal, MinHeight = 48, Margin = new Thickness(6, 0, 18, 0), VerticalAlignment = VerticalAlignment.Center };
+            var topBar = new StackPanel { Orientation = Orientation.Horizontal, MinHeight = 48, VerticalAlignment = VerticalAlignment.Center };
             topBar.Children.Add(figure);
             topBar.Children.Add(status);
             topBar.Children.Add(barPanel);
             topBar.Children.Add(dots);
             topBar.Children.Add(label);
             topBar.Children.Add(note);
+            pill.Child = topBar;
 
-            var shell = new StackPanel();
-            shell.Children.Add(topBar);
-            shell.Children.Add(livePanel);
-            pill.Child = shell;
-            Content = pill;
+            // Room above for her head poking out, and around for shadows.
+            root.Margin = new Thickness(26, 34, 26, 32);
+            root.Children.Add(liveCard);
+            root.Children.Add(pill);
+            ApplyCardOrientation(false, HorizontalAlignment.Center);
+            Content = root;
 
             frame.Tick += delegate { Animate(); };
             hideTimer.Tick += delegate { hideTimer.Stop(); HideNow(); };
@@ -257,7 +271,7 @@ namespace Yappity
             showingHint = false;
             liveCommitted.Text = "";
             liveTentative.Text = "";
-            livePanel.Visibility = Visibility.Collapsed;
+            liveCard.Visibility = Visibility.Collapsed;
         }
 
         static string SingleLine(string text)
@@ -283,17 +297,16 @@ namespace Yappity
             showingHint = false;
             hasLiveWords = true;
 
-            const int maxChars = 165;
+            // Keep a generous rolling buffer so the 3-4 line ScrollViewer can always scroll to the newest words.
+            const int maxKeep = 900;
             string sep = (c.Length > 0 && t.Length > 0) ? " " : "";
             int total = c.Length + sep.Length + t.Length;
-            if (total > maxChars)
+            if (total > maxKeep)
             {
+                int start = total - (maxKeep - 3);
                 string combined = c + sep + t;
-                int keep = maxChars - 3;
-                int start = combined.Length - keep;
                 int sp = combined.IndexOf(' ', start);
-                if (sp > start && sp - start < 16) start = sp + 1;
-                string clipped = "..." + combined.Substring(start);
+                if (sp > start && sp - start < 24) start = sp + 1;
                 if (c.Length > start)
                 {
                     c = "..." + c.Substring(start);
@@ -302,7 +315,7 @@ namespace Yappity
                 else
                 {
                     c = "";
-                    t = clipped;
+                    t = "..." + combined.Substring(start);
                 }
             }
             else if (sep.Length > 0)
@@ -311,7 +324,8 @@ namespace Yappity
             }
             liveCommitted.Text = c;
             liveTentative.Text = t;
-            livePanel.Visibility = Visibility.Visible;
+            liveCard.Visibility = Visibility.Visible;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)delegate { liveScroll.ScrollToEnd(); });
         }
 
         public void ShowLiveHint(string text)
@@ -327,7 +341,8 @@ namespace Yappity
             showingHint = true;
             liveCommitted.Text = "";
             liveTentative.Text = s;
-            livePanel.Visibility = Visibility.Visible;
+            liveCard.Visibility = Visibility.Visible;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)delegate { liveScroll.ScrollToEnd(); });
         }
 
         public void ShowWorking(string text)
@@ -385,7 +400,7 @@ namespace Yappity
             hideTimer.Stop();
             var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(180));
             fade.Completed += delegate { if (mode == Mode.Hidden) { Hide(); frame.Stop(); } };
-            pill.BeginAnimation(OpacityProperty, fade);
+            root.BeginAnimation(OpacityProperty, fade);
             K.To(pillScale, ScaleTransform.ScaleXProperty, 0.92, 180, K.Out);
             K.To(pillScale, ScaleTransform.ScaleYProperty, 0.92, 180, K.Out);
         }
@@ -465,13 +480,13 @@ namespace Yappity
         {
             hideTimer.Stop();
             if (autoHideMs > 0) { hideTimer.Interval = TimeSpan.FromMilliseconds(autoHideMs); hideTimer.Start(); }
-            bool appearing = !IsVisible || pill.Opacity < 0.99;
-            if (!IsVisible) { pill.Opacity = 0; Show(); }
+            bool appearing = !IsVisible || root.Opacity < 0.99;
+            if (!IsVisible) { root.Opacity = 0; Show(); }
             Place();
             if (appearing)
             {
                 pillScale.ScaleX = pillScale.ScaleY = 0.85;
-                pill.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
+                root.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
                 var ease = new BackEase { Amplitude = 0.45, EasingMode = EasingMode.EaseOut };
                 K.To(pillScale, ScaleTransform.ScaleXProperty, 1, 420, ease);
                 K.To(pillScale, ScaleTransform.ScaleYProperty, 1, 420, ease);
@@ -490,14 +505,52 @@ namespace Yappity
             }
         }
 
-        System.Windows.Forms.Screen ScreenForBubbleCenter()
+        void PillOffsets(out double px, out double py, out double pillBoxW, out double pillBoxH)
+        {
+            double pw = pill.ActualWidth > 0 ? pill.ActualWidth : root.ActualWidth;
+            double ph = pill.ActualHeight > 0 ? pill.ActualHeight : root.ActualHeight;
+            double extraW = Math.Max(0, root.ActualWidth - pw);
+            double extraH = Math.Max(0, root.ActualHeight - ph);
+            px = cardAlign == HorizontalAlignment.Left ? 0 : cardAlign == HorizontalAlignment.Right ? extraW : extraW / 2;
+            py = cardAbove ? extraH : 0;
+            pillBoxW = pw + 52;
+            pillBoxH = ph + 66;
+        }
+
+        void ApplyCardOrientation(bool above, HorizontalAlignment hAlign)
+        {
+            if (hasCardLayout && cardAbove == above && cardAlign == hAlign) return;
+            hasCardLayout = true;
+            cardAbove = above;
+            cardAlign = hAlign;
+            pill.HorizontalAlignment = hAlign;
+            liveCard.HorizontalAlignment = hAlign;
+            if (above)
+            {
+                pill.VerticalAlignment = VerticalAlignment.Bottom;
+                liveCard.VerticalAlignment = VerticalAlignment.Bottom;
+                liveCard.Margin = new Thickness(0, 0, 0, 24);
+                liveCard.Padding = new Thickness(16, 12, 16, 54);
+            }
+            else
+            {
+                pill.VerticalAlignment = VerticalAlignment.Top;
+                liveCard.VerticalAlignment = VerticalAlignment.Top;
+                liveCard.Margin = new Thickness(0, 24, 0, 0);
+                liveCard.Padding = new Thickness(16, 34, 16, 11);
+            }
+        }
+
+        System.Windows.Forms.Screen ScreenForPillCenter()
         {
             double sx, sy;
             Dpi(out sx, out sy);
-            double w = ActualWidth > 0 ? ActualWidth : Width;
-            double h = ActualHeight > 0 ? ActualHeight : Height;
-            int cx = (int)Math.Round((Left + w / 2) * sx);
-            int cy = (int)Math.Round((Top + h / 2) * sy);
+            double px, py, pw, ph;
+            PillOffsets(out px, out py, out pw, out ph);
+            if (pw <= 52) pw = ActualWidth > 0 ? ActualWidth : 280;
+            if (ph <= 66) ph = ActualHeight > 0 ? ActualHeight : 116;
+            int cx = (int)Math.Round((Left + px + pw / 2) * sx);
+            int cy = (int)Math.Round((Top + py + ph / 2) * sy);
             return System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(cx, cy));
         }
 
@@ -519,37 +572,53 @@ namespace Yappity
 
         System.Windows.Forms.Screen SaveCurrentSpot()
         {
-            var scr = ScreenForBubbleCenter();
-            if (Spots == null) return scr;
+            var scr = ScreenForPillCenter();
             double sx, sy;
             Dpi(out sx, out sy);
             var area = scr.WorkingArea;
             double left = area.Left / sx, top = area.Top / sy, width = area.Width / sx, height = area.Height / sy;
-            double w = ActualWidth, h = ActualHeight;
-            double x = Left, y = Top;
-            ClampSpot(ref x, ref y, left, top, width, height, w, h);
-            Left = x;
-            Top = y;
-            double relX = x - left;
-            double relY = y - top;
+            double px, py, pillW, pillH;
+            PillOffsets(out px, out py, out pillW, out pillH);
+            double pillX = Left + px, pillY = Top + py;
+            ClampSpot(ref pillX, ref pillY, left, top, width, height, pillW, pillH);
+
+            UpdateStackDirectionForPill(left, top, width, height, pillX, pillY, pillW, pillH);
             dragMonitor = scr.DeviceName;
-            Spots[scr.DeviceName] = relX.ToString("0.#", CultureInfo.InvariantCulture) + "," + relY.ToString("0.#", CultureInfo.InvariantCulture);
-            if (SpotSaved != null) SpotSaved();
+
+            if (Spots != null)
+            {
+                double relX = pillX - left;
+                double relY = pillY - top;
+                Spots[scr.DeviceName] = relX.ToString("0.#", CultureInfo.InvariantCulture) + "," + relY.ToString("0.#", CultureInfo.InvariantCulture);
+                if (SpotSaved != null) SpotSaved();
+            }
             return scr;
+        }
+
+        void UpdateStackDirectionForPill(double left, double top, double width, double height,
+            double pillX, double pillY, double pillW, double pillH)
+        {
+            double cx = pillX + pillW / 2;
+            double cy = pillY + pillH / 2;
+            bool above = cy >= top + height * 0.5;
+            HorizontalAlignment hAlign = HorizontalAlignment.Center;
+            if (pillX < left + 40 || cx < left + width * 0.25) hAlign = HorizontalAlignment.Left;
+            else if (pillX + pillW > left + width - 40 || cx > left + width * 0.75) hAlign = HorizontalAlignment.Right;
+            ApplyCardOrientation(above, hAlign);
         }
 
         void ClearCurrentSpot()
         {
             dragMonitor = null;
-            var scr = IsVisible ? ScreenForBubbleCenter() : System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+            var scr = IsVisible ? ScreenForPillCenter() : System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
             if (Spots != null && Spots.Remove(scr.DeviceName) && SpotSaved != null) SpotSaved();
             Place(scr);
         }
 
         void Place() { Place(null); }
 
-        // Positions the bubble on the active (or dragged) monitor, honoring any saved per-monitor
-        // drag spot and clamping/resetting if it would sit off-screen.
+        // Positions the bubble on the active (or dragged) monitor, anchoring the front pill
+        // while growing the stacked live-text card above/below and aligned away from screen edges.
         void Place(System.Windows.Forms.Screen preferred)
         {
             if (!IsVisible || dragging) return;
@@ -559,12 +628,16 @@ namespace Yappity
             double sx, sy;
             Dpi(out sx, out sy);
             double left = screen.Left / sx, top = screen.Top / sy, width = screen.Width / sx, height = screen.Height / sy;
-            live.MaxWidth = Math.Min(420, Math.Max(220, width - 140));
+            live.MaxWidth = Math.Min(400, Math.Max(220, width - 160));
+            if (pill.ActualWidth > 0)
+                liveCard.MinWidth = Math.Min(width - 40, Math.Max(320, pill.ActualWidth + 36));
             double w = ActualWidth, h = ActualHeight;
+            double px, py, pillW, pillH;
+            PillOffsets(out px, out py, out pillW, out pillH);
 
-            string rawSpot;
-            double x, y;
+            double pillX = 0, pillY = 0;
             bool usedSpot = false;
+            string rawSpot;
             if (Spots != null && Spots.TryGetValue(scr.DeviceName, out rawSpot) && !string.IsNullOrEmpty(rawSpot))
             {
                 string[] parts = rawSpot.Split(',');
@@ -573,31 +646,33 @@ namespace Yappity
                     double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out rx) &&
                     double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out ry))
                 {
-                    x = left + rx;
-                    y = top + ry;
-                    if (x + w < left + 24 || x > left + width - 24 || y + h < top + 24 || y > top + height - 24)
+                    pillX = left + rx;
+                    pillY = top + ry;
+                    if (pillX + pillW < left + 24 || pillX > left + width - 24 || pillY + pillH < top + 24 || pillY > top + height - 24)
                     {
-                        // Saved spot is off-screen on this layout; reset to default.
                         Spots.Remove(scr.DeviceName);
                         if (SpotSaved != null) SpotSaved();
                     }
                     else
                     {
                         usedSpot = true;
-                        ClampSpot(ref x, ref y, left, top, width, height, w, h);
-                        Left = x;
-                        Top = y;
-                        return;
+                        ClampSpot(ref pillX, ref pillY, left, top, width, height, pillW, pillH);
                     }
                 }
             }
             if (!usedSpot)
             {
-                x = Position.EndsWith("left") ? left : Position.EndsWith("right") ? left + width - w : left + (width - w) / 2;
-                y = Position.StartsWith("bottom") ? top + height - h - 8 : top - 8;
-                Left = x;
-                Top = y;
+                pillX = Position.EndsWith("left") ? left : Position.EndsWith("right") ? left + width - pillW : left + (width - pillW) / 2;
+                pillY = Position.StartsWith("bottom") ? top + height - pillH - 8 : top - 8;
             }
+
+            UpdateStackDirectionForPill(left, top, width, height, pillX, pillY, pillW, pillH);
+            PillOffsets(out px, out py, out pillW, out pillH);
+            double x = pillX - px;
+            double y = pillY - py;
+            ClampSpot(ref x, ref y, left, top, width, height, w, h);
+            Left = x;
+            Top = y;
         }
 
         void Animate()
