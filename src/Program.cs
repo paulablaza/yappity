@@ -223,7 +223,9 @@ namespace Yappity
                 levels.Tick += delegate { bubble.PushLevel((float)(0.2 + rnd.NextDouble() * 0.7)); };
                 levels.Start();
                 bubble.ShowListening();
-                await System.Threading.Tasks.Task.Delay(1500);
+                await System.Threading.Tasks.Task.Delay(600);
+                bubble.ShowLiveText("Testing live words in the bubble while talking, trimmed cleanly to the last couple of lines.");
+                await System.Threading.Tasks.Task.Delay(900);
                 Snap(bubble, outPrefix + "-listening.png");
                 levels.Stop();
                 bubble.ShowWorking("Tidying up");

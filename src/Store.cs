@@ -27,6 +27,9 @@ namespace Yappity
         public string LocalModel { get; set; }    // "", "tiny" or "small" (Moonshine local STT)
         public string LiveWords { get; set; }     // "bubble" (default) or "type"
         public bool LocalOnly { get; set; }       // true = keep everything on this PC, never call Groq
+        public bool Sounds { get; set; }          // soft start/stop chime
+        public List<string> MicPriority { get; set; } // ordered preferred mic names (System default is always last)
+        public Dictionary<string, string> BubbleSpots { get; set; } // monitor DeviceName -> "x,y" DIPs relative to WorkingArea
 
         public Settings()
         {
@@ -45,6 +48,9 @@ namespace Yappity
             LocalModel = "";
             LiveWords = "bubble";
             LocalOnly = false;
+            Sounds = true;
+            MicPriority = new List<string>();
+            BubbleSpots = new Dictionary<string, string>();
         }
 
         [ScriptIgnore]
@@ -127,7 +133,12 @@ namespace Yappity
             try
             {
                 if (File.Exists(SettingsFile))
-                    return Json.Deserialize<Settings>(File.ReadAllText(SettingsFile)) ?? new Settings();
+                {
+                    var s = Json.Deserialize<Settings>(File.ReadAllText(SettingsFile)) ?? new Settings();
+                    if (s.MicPriority == null) s.MicPriority = new List<string>();
+                    if (s.BubbleSpots == null) s.BubbleSpots = new Dictionary<string, string>();
+                    return s;
+                }
             }
             catch (Exception e) { Log("Settings unreadable, using defaults: " + e.Message); }
             return new Settings();

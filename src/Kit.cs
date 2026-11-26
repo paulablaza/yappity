@@ -343,6 +343,7 @@ namespace Yappity
     internal sealed class Picker : PillButton
     {
         public event Action Changed;
+        public event Action Opening;
         Choice[] choices = new Choice[0];
         string value = "";
         readonly Popup popup = new Popup();
@@ -380,6 +381,7 @@ namespace Yappity
 
         void Open()
         {
+            if (Opening != null) Opening();
             var list = new StackPanel();
             foreach (var c in choices)
             {
@@ -529,6 +531,12 @@ namespace Yappity
                 Box.Visibility = showing ? Visibility.Visible : Visibility.Collapsed;
                 secret.Visibility = showing ? Visibility.Collapsed : Visibility.Visible;
             }
+        }
+
+        public void FocusInput()
+        {
+            if (secret != null && !showing) secret.Focus();
+            else Box.Focus();
         }
 
         public event TextChangedEventHandler TextChanged

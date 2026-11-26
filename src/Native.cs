@@ -48,6 +48,15 @@ namespace Yappity
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool FreeLibrary(IntPtr hModule);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DestroyIcon(IntPtr hIcon);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT { public int X; public int Y; }
+
+        [DllImport("user32.dll")]
+        public static extern bool GetCursorPos(out POINT lpPoint);
+
         // ---- Keyboard input (paste) ----
         public const uint INPUT_KEYBOARD = 1;
         public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -210,5 +219,24 @@ namespace Yappity
 
         [DllImport("winmm.dll")]
         public static extern int waveInClose(IntPtr hwi);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct WAVEINCAPS
+        {
+            public ushort wMid;
+            public ushort wPid;
+            public uint vDriverVersion;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string szPname;
+            public uint dwFormats;
+            public ushort wChannels;
+            public ushort wReserved1;
+        }
+
+        [DllImport("winmm.dll")]
+        public static extern uint waveInGetNumDevs();
+
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+        public static extern int waveInGetDevCapsW(IntPtr uDeviceID, ref WAVEINCAPS pwic, uint cbwic);
     }
 }

@@ -1,12 +1,20 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace Yappity
 {
-    // Records the default microphone as 16 kHz mono 16-bit PCM, the format Whisper
-    // works in. Uses the built-in Windows waveIn API.
+    internal sealed class MicDevice
+    {
+        public readonly uint Id;
+        public readonly string Name;
+        public MicDevice(uint id, string name) { Id = id; Name = name; }
+    }
+
+    // Records the chosen microphone as 16 kHz mono 16-bit PCM, the format Whisper
+    // and Moonshine work in. Uses the built-in Windows waveIn API.
     internal sealed class Recorder
     {
         public const int SampleRate = 16000;
@@ -15,6 +23,20 @@ namespace Yappity
         const int BufferBytes = BytesPerSecond / 10; // 100 ms per buffer
 
         static readonly int HeaderSize = Marshal.SizeOf(typeof(Native.WAVEHDR));
+        static readonly int CapsSize = Marshal.SizeOf(typeof(Native.WAVEINCAPS));
+
+        public static List<MicDevice> ListDevices()
+        {
+            var list = new List<MicDevice>();
+            uint count = Native.waveInGetNumDevs();
+            for (uint i = 0; i < count; i++)
+            {
+                var caps = new Native.WAVEINCAPS();
+                if (Native.waveInGetDevCapsW((IntPtr)i, ref caps, (uint)CapsSize) == 0 && !string.IsNullOrWhiteSpace(caps.szPname))
+                    list.Add(new MicDevice(i, caps.szPname.Trim()));
+            }
+            return list;
+        }
 
         IntPtr handle = IntPtr.Zero;
         IntPtr[] headers;
@@ -32,7 +54,9 @@ namespace Yappity
 
         public bool IsRecording { get { return handle != IntPtr.Zero; } }
 
-        public void Start()
+        public void Start() { Start(Native.WAVE_MAPPER); }
+
+        public void Start(uint deviceId)
         {
             if (IsRecording) return;
 
@@ -47,7 +71,7 @@ namespace Yappity
 
             signal = new AutoResetEvent(false);
             IntPtr h;
-            int r = Native.waveInOpen(out h, Native.WAVE_MAPPER, ref fmt,
+            int r = Native.waveInOpen(out h, deviceId, ref fmt,
                 signal.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, Native.CALLBACK_EVENT);
             if (r != 0)
             {

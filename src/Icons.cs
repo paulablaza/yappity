@@ -43,7 +43,11 @@ namespace Yappity
         public static Icon Make(int size, Color background)
         {
             using (var bmp = Draw(size, background))
-                return Icon.FromHandle(bmp.GetHicon());
+            {
+                IntPtr h = bmp.GetHicon();
+                try { return (Icon)Icon.FromHandle(h).Clone(); }
+                finally { Native.DestroyIcon(h); }
+            }
         }
 
         // Tray icon: Yappy-chan's wink, with a small red (recording) or amber
@@ -77,7 +81,9 @@ namespace Yappity
                         using (var b = new SolidBrush(dot)) g.FillEllipse(b, x, y, d, d);
                     }
                 }
-                return Icon.FromHandle(bmp.GetHicon());
+                IntPtr h = bmp.GetHicon();
+                try { return (Icon)Icon.FromHandle(h).Clone(); }
+                finally { Native.DestroyIcon(h); }
             }
         }
 

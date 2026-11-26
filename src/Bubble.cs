@@ -1,7 +1,11 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -12,7 +16,7 @@ namespace Yappity
 {
     // The floating pill with Yappy-chan at its edge. While you talk she
     // moves her mouth with your voice; then she writes, tidies up, and gives a
-    // thumbs up. The bubble never takes focus and clicks pass straight through it.
+    // thumbs up. You can drag it anywhere per monitor; it never steals focus.
     internal sealed class Bubble : Window
     {
         enum Mode { Hidden, Listening, Working, Message }
@@ -24,6 +28,8 @@ namespace Yappity
 
         // "top", "top-left", "top-right", "bottom", "bottom-left" or "bottom-right".
         public string Position = "top";
+        public Dictionary<string, string> Spots;
+        public Action SpotSaved;
 
         const int Bars = 14;
         const double FigureHeight = 64;
@@ -43,16 +49,20 @@ namespace Yappity
         readonly StackPanel barPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 12, 0), Height = 22, VerticalAlignment = VerticalAlignment.Center };
         readonly StackPanel dots = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         readonly TextBlock label = new TextBlock();
+        readonly TextBlock note = new TextBlock();
         readonly TextBlock live = new TextBlock();
         readonly DispatcherTimer frame = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         readonly DispatcherTimer hideTimer = new DispatcherTimer();
+        readonly Stopwatch sinceSw = new Stopwatch();
+        readonly Stopwatch loopSw = new Stopwatch();
         Mode mode = Mode.Hidden;
         string pose;
-        System.Collections.Generic.List<ImageSource> loop;  // frames of the animation that's playing
+        List<ImageSource> loop;  // frames of the animation that's playing
         int loopMs;
-        DateTime loopStart;
-        DateTime since;
         double tick;
+        bool dragging;
+        int dragCursorX, dragCursorY;
+        double dragLeft, dragTop;
 
         public Bubble()
         {
@@ -73,6 +83,7 @@ namespace Yappity
             pill.BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
             pill.BorderThickness = new Thickness(1);
             pill.Effect = K.Shadow(26, 0.45);
+            pill.Cursor = Cursors.SizeAll;
             // Room above for her head poking out, and around for the shadow.
             pill.Margin = new Thickness(26, 34, 26, 32);
             pill.RenderTransform = pillScale;
@@ -102,12 +113,24 @@ namespace Yappity
             label.VerticalAlignment = VerticalAlignment.Center;
             TextOptions.SetTextFormattingMode(label, TextFormattingMode.Display);
 
+            note.FontFamily = K.Font;
+            note.FontSize = 12;
+            note.FontWeight = FontWeights.Medium;
+            note.Foreground = new SolidColorBrush(Amber);
+            note.Margin = new Thickness(8, 1, 0, 0);
+            note.VerticalAlignment = VerticalAlignment.Center;
+            note.Visibility = Visibility.Collapsed;
+            TextOptions.SetTextFormattingMode(note, TextFormattingMode.Display);
+
             live.FontFamily = K.Font;
-            live.FontSize = 13;
-            live.Foreground = new SolidColorBrush(Color.FromRgb(210, 210, 220));
+            live.FontSize = 12.5;
+            live.LineHeight = 17;
+            live.Foreground = new SolidColorBrush(Color.FromRgb(205, 205, 216));
             live.TextWrapping = TextWrapping.Wrap;
-            live.MaxWidth = 380;
-            live.Margin = new Thickness(0, 2, 0, 6);
+            live.TextTrimming = TextTrimming.CharacterEllipsis;
+            live.MaxWidth = 360;
+            live.MaxHeight = 36; // up to 2 lines so long text never grows off-screen
+            live.Margin = new Thickness(0, 1, 0, 7);
             live.Visibility = Visibility.Collapsed;
             TextOptions.SetTextFormattingMode(live, TextFormattingMode.Display);
 
@@ -116,6 +139,7 @@ namespace Yappity
             top.Children.Add(barPanel);
             top.Children.Add(dots);
             top.Children.Add(label);
+            top.Children.Add(note);
 
             var col = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             col.Children.Add(top);
@@ -131,12 +155,51 @@ namespace Yappity
             hideTimer.Tick += delegate { hideTimer.Stop(); HideNow(); };
             SizeChanged += delegate { Place(); };
 
+            pill.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (e.ClickCount == 2)
+                {
+                    ClearCurrentSpot();
+                    Place();
+                    e.Handled = true;
+                    return;
+                }
+                dragging = true;
+                Native.POINT pt;
+                Native.GetCursorPos(out pt);
+                dragCursorX = pt.X;
+                dragCursorY = pt.Y;
+                dragLeft = Left;
+                dragTop = Top;
+                pill.CaptureMouse();
+                e.Handled = true;
+            };
+            pill.MouseMove += delegate
+            {
+                if (!dragging) return;
+                Native.POINT pt;
+                Native.GetCursorPos(out pt);
+                double sx, sy;
+                Dpi(out sx, out sy);
+                Left = dragLeft + (pt.X - dragCursorX) / sx;
+                Top = dragTop + (pt.Y - dragCursorY) / sy;
+            };
+            pill.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (!dragging) return;
+                dragging = false;
+                pill.ReleaseMouseCapture();
+                SaveCurrentSpot();
+                Place();
+                e.Handled = true;
+            };
+
             SourceInitialized += delegate
             {
-                // TOOLWINDOW | TRANSPARENT (click-through) | NOACTIVATE
+                // TOOLWINDOW | NOACTIVATE (transparent outer margin passes clicks through; pill is draggable without focus)
                 IntPtr h = new WindowInteropHelper(this).Handle;
                 int ex = GetWindowLong(h, -20);
-                SetWindowLong(h, -20, ex | 0x80 | 0x20 | 0x08000000);
+                SetWindowLong(h, -20, (ex & ~0x20) | 0x80 | 0x08000000);
             };
         }
 
@@ -146,7 +209,7 @@ namespace Yappity
         public void ShowListening()
         {
             mode = Mode.Listening;
-            since = DateTime.UtcNow;
+            sinceSw.Restart();
             figureMove.BeginAnimation(TranslateTransform.XProperty, null);
             figureMove.BeginAnimation(TranslateTransform.YProperty, null);
             figureMove.X = figureMove.Y = 0;
@@ -157,15 +220,24 @@ namespace Yappity
             SetStatus(Red, false);
             barPanel.Visibility = Visibility.Visible;
             dots.Visibility = Visibility.Collapsed;
+            note.Visibility = Visibility.Collapsed;
+            note.Text = "";
             live.Visibility = Visibility.Collapsed;
             live.Text = "";
             label.Text = "Yap away  0:00";
             Present(0);
         }
 
+        public void ShowNote(string text)
+        {
+            string s = (text ?? "").Trim();
+            note.Text = s.Length > 0 ? "\u00B7 " + s : "";
+            note.Visibility = s.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         public void ShowLiveText(string text)
         {
-            if (mode != Mode.Listening) return;
+            if (mode != Mode.Listening && mode != Mode.Working) return;
             string s = (text ?? "").Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Trim();
             if (s.Length == 0)
             {
@@ -173,9 +245,9 @@ namespace Yappity
                 live.Text = "";
                 return;
             }
-            if (s.Length > 140)
+            if (s.Length > 105)
             {
-                s = s.Substring(s.Length - 137);
+                s = s.Substring(s.Length - 102);
                 int sp = s.IndexOf(' ');
                 if (sp > 0 && sp < 16) s = s.Substring(sp + 1);
                 s = "..." + s;
@@ -193,8 +265,10 @@ namespace Yappity
             SetStatus(Colors.Transparent, false);
             barPanel.Visibility = Visibility.Collapsed;
             dots.Visibility = Visibility.Visible;
-            live.Visibility = Visibility.Collapsed;
-            live.Text = "";
+            note.Visibility = Visibility.Collapsed;
+            note.Text = "";
+            // Keep live words visible while Groq or Moonshine finishes.
+            live.Visibility = live.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             label.Text = text;
             if (!wasWorking) Present(0);
         }
@@ -204,6 +278,8 @@ namespace Yappity
             mode = Mode.Message;
             barPanel.Visibility = Visibility.Collapsed;
             dots.Visibility = Visibility.Collapsed;
+            note.Visibility = Visibility.Collapsed;
+            note.Text = "";
             live.Visibility = Visibility.Collapsed;
             live.Text = "";
             label.Text = text;
@@ -230,6 +306,7 @@ namespace Yappity
         {
             if (mode == Mode.Hidden) return;
             mode = Mode.Hidden;
+            dragging = false;
             hideTimer.Stop();
             var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(180));
             fade.Completed += delegate { if (mode == Mode.Hidden) { Hide(); frame.Stop(); } };
@@ -238,7 +315,6 @@ namespace Yappity
             K.To(pillScale, ScaleTransform.ScaleYProperty, 0.92, 180, K.Out);
         }
 
-        // Plays name-0..3 over and over while the bubble shows this state.
         void Loop(string name, int ms)
         {
             var frames = FrameLoop.Frames(name);
@@ -248,7 +324,7 @@ namespace Yappity
             pose = name;
             loop = frames;
             loopMs = ms;
-            loopStart = DateTime.UtcNow;
+            loopSw.Restart();
             if (!changed) return;
         }
 
@@ -260,8 +336,7 @@ namespace Yappity
             pose = name;
             var img = K.Image(name + ".png");
             if (img != null) figure.Source = img;
-            if (talking) return; // mouth frames swap instantly
-            // A little pop whenever she changes pose.
+            if (talking) return;
             figureScale.ScaleX = figureScale.ScaleY = 0.82;
             var ease = new BackEase { Amplitude = 0.6, EasingMode = EasingMode.EaseOut };
             K.To(figureScale, ScaleTransform.ScaleXProperty, 1, 380, ease);
@@ -293,7 +368,6 @@ namespace Yappity
             }
         }
 
-        // Done: a quick happy jump.
         void Hop()
         {
             var a = new DoubleAnimationUsingKeyFrames();
@@ -303,7 +377,6 @@ namespace Yappity
             figureMove.BeginAnimation(TranslateTransform.YProperty, a);
         }
 
-        // Error: a confused little side-to-side wobble.
         void Wobble()
         {
             var a = new DoubleAnimationUsingKeyFrames();
@@ -331,24 +404,89 @@ namespace Yappity
             frame.Start();
         }
 
-        // Positions the bubble on the screen with the mouse, in WPF's device-independent units.
-        void Place()
+        void Dpi(out double sx, out double sy)
         {
-            if (!IsVisible) return;
-            var screen = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position).WorkingArea;
+            sx = sy = 1;
             var source = PresentationSource.FromVisual(this);
-            double sx = 1, sy = 1;
             if (source != null && source.CompositionTarget != null)
             {
                 sx = source.CompositionTarget.TransformToDevice.M11;
                 sy = source.CompositionTarget.TransformToDevice.M22;
             }
+        }
+
+        void SaveCurrentSpot()
+        {
+            if (Spots == null) return;
+            double sx, sy;
+            Dpi(out sx, out sy);
+            int cx = (int)Math.Round((Left + ActualWidth / 2) * sx);
+            int cy = (int)Math.Round((Top + ActualHeight / 2) * sy);
+            var scr = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(cx, cy));
+            var area = scr.WorkingArea;
+            double relX = Left - area.Left / sx;
+            double relY = Top - area.Top / sy;
+            Spots[scr.DeviceName] = relX.ToString("0.#", CultureInfo.InvariantCulture) + "," + relY.ToString("0.#", CultureInfo.InvariantCulture);
+            if (SpotSaved != null) SpotSaved();
+        }
+
+        void ClearCurrentSpot()
+        {
+            if (Spots == null) return;
+            var scr = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+            if (Spots.Remove(scr.DeviceName) && SpotSaved != null) SpotSaved();
+        }
+
+        // Positions the bubble on the active monitor, honoring any saved per-monitor drag spot
+        // and clamping/resetting if it would sit off-screen.
+        void Place()
+        {
+            if (!IsVisible || dragging) return;
+            var scr = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+            var screen = scr.WorkingArea;
+            double sx, sy;
+            Dpi(out sx, out sy);
             double left = screen.Left / sx, top = screen.Top / sy, width = screen.Width / sx, height = screen.Height / sy;
+            live.MaxWidth = Math.Min(360, Math.Max(180, width - 160));
             double w = ActualWidth, h = ActualHeight;
-            double x = Position.EndsWith("left") ? left : Position.EndsWith("right") ? left + width - w : left + (width - w) / 2;
-            double y = Position.StartsWith("bottom") ? top + height - h - 8 : top - 8;
-            Left = x;
-            Top = y;
+
+            string rawSpot;
+            double x, y;
+            bool usedSpot = false;
+            if (Spots != null && Spots.TryGetValue(scr.DeviceName, out rawSpot) && !string.IsNullOrEmpty(rawSpot))
+            {
+                string[] parts = rawSpot.Split(',');
+                double rx, ry;
+                if (parts.Length == 2 &&
+                    double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out rx) &&
+                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out ry))
+                {
+                    x = left + rx;
+                    y = top + ry;
+                    if (x + w < left + 24 || x > left + width - 24 || y + h < top + 24 || y > top + height - 24)
+                    {
+                        // Saved spot is off-screen on this layout; reset to default.
+                        Spots.Remove(scr.DeviceName);
+                        if (SpotSaved != null) SpotSaved();
+                    }
+                    else
+                    {
+                        usedSpot = true;
+                        x = Math.Max(left - 16, Math.Min(x, left + width - w + 16));
+                        y = Math.Max(top - 24, Math.Min(y, top + height - h + 16));
+                        Left = x;
+                        Top = y;
+                        return;
+                    }
+                }
+            }
+            if (!usedSpot)
+            {
+                x = Position.EndsWith("left") ? left : Position.EndsWith("right") ? left + width - w : left + (width - w) / 2;
+                y = Position.StartsWith("bottom") ? top + height - h - 8 : top - 8;
+                Left = x;
+                Top = y;
+            }
         }
 
         void Animate()
@@ -356,17 +494,16 @@ namespace Yappity
             tick += 1;
             if (mode == Mode.Listening)
             {
-                var t = DateTime.UtcNow - since;
+                var t = sinceSw.Elapsed;
                 string time = (int)t.TotalMinutes + ":" + t.Seconds.ToString("00");
                 if (!label.Text.EndsWith(time)) label.Text = "Yap away  " + time;
                 status.Opacity = 0.55 + 0.45 * (0.5 + 0.5 * Math.Sin(tick * 0.3));
                 for (int i = 0; i < Bars; i++)
                 {
                     double target = 3 + targets[(barPos + i) % Bars] * 19;
-                    heights[i] += (target - heights[i]) * 0.5; // ease toward the new level
+                    heights[i] += (target - heights[i]) * 0.5;
                     bars[i].Height = heights[i];
                 }
-                // Her mouth follows your voice: closed, half open or wide open.
                 voice *= 0.88;
                 int want = voice < 0.18 ? 0 : voice < 0.42 ? ((int)(tick / 2) % 2 == 0 ? 1 : 3) : 2;
                 if (want != talkFrame)
@@ -380,12 +517,11 @@ namespace Yappity
                 status.Opacity = 1;
                 if (loop != null && loop.Count > 0)
                 {
-                    int i = (int)((DateTime.UtcNow - loopStart).TotalMilliseconds / loopMs) % loop.Count;
+                    int i = (int)(Math.Max(0, loopSw.ElapsedMilliseconds) / loopMs) % loop.Count;
                     if (figure.Source != loop[i]) figure.Source = loop[i];
                 }
                 if (mode == Mode.Working)
                 {
-                    // Gentle bob while she works.
                     figureMove.Y = -2.5 * Math.Abs(Math.Sin(tick * 0.24));
                     for (int i = 0; i < dots.Children.Count; i++)
                     {

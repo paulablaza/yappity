@@ -53,6 +53,12 @@ namespace Yappity
 
         LocalStt.StreamSession liveStream;
         LiveState live;
+        List<MicDevice> micCandidates;
+        int micIndex;
+        int micChunkCount;
+        int micMaxPeak;
+        bool micSwitching;
+        MemoryStream carriedPcm;
         int busy;      // transcriptions in flight
         int session;   // bumps on each key press so a stale release is ignored
 
@@ -76,15 +82,10 @@ namespace Yappity
             UpdateTrayText();
 
             recorder.LevelChanged = overlay.PushLevel;
-            recorder.PcmChunk = delegate(byte[] pcm) { var st = liveStream; if (st != null) st.PushPcm(pcm); };
-            recorder.Error = delegate(string msg)
-            {
-                uiDispatcher.BeginInvoke((Action)delegate
-                {
-                    Discard();
-                    overlay.ShowMessage(msg, Bubble.Amber, 4000);
-                });
-            };
+            recorder.PcmChunk = OnPcmChunk;
+            recorder.Error = OnRecorderError;
+            overlay.Spots = Settings.BubbleSpots;
+            overlay.SpotSaved = delegate { Store.SaveSettings(Settings); };
             maxTimer.Interval = TimeSpan.FromSeconds(MaxSeconds);
             maxTimer.Tick += delegate { maxTimer.Stop(); Finish(); };
 
@@ -157,6 +158,12 @@ namespace Yappity
             UpdateTrayText();
         }
 
+        public void ResetBubbleSpots()
+        {
+            if (Settings.BubbleSpots != null) Settings.BubbleSpots.Clear();
+            Store.SaveSettings(Settings);
+        }
+
         // Light, dark or follow Windows. The window is rebuilt so every color updates.
         public void ApplyTheme() { ApplyTheme(true); }
 
@@ -198,7 +205,7 @@ namespace Yappity
 
         void UpdateTrayText()
         {
-            string t = "Yappity Â· " + (Settings.HoldMode ? "hold " : "press ") + ShortcutName;
+            string t = "Yappity \u00B7 " + (Settings.HoldMode ? "hold " : "press ") + ShortcutName;
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
         }
 
@@ -209,6 +216,98 @@ namespace Yappity
         void SetTray(Icon icon) { tray.Icon = icon; }
 
         // ---- Recording ----
+
+        List<MicDevice> BuildMicCandidates()
+        {
+            var connected = Recorder.ListDevices();
+            var list = new List<MicDevice>();
+            var seen = new HashSet<uint>();
+            if (Settings.MicPriority != null)
+            {
+                foreach (string name in Settings.MicPriority)
+                {
+                    foreach (var d in connected)
+                    {
+                        if (string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase) && seen.Add(d.Id))
+                        {
+                            list.Add(d);
+                            break;
+                        }
+                    }
+                }
+            }
+            list.Add(new MicDevice(Native.WAVE_MAPPER, "System default"));
+            return list;
+        }
+
+        void OnPcmChunk(byte[] pcm)
+        {
+            var st = liveStream;
+            if (st != null) st.PushPcm(pcm);
+            if (micCandidates != null && micIndex + 1 < micCandidates.Count && !micSwitching)
+            {
+                int peak = Recorder.Peak(pcm);
+                if (peak > micMaxPeak) micMaxPeak = peak;
+                micChunkCount++;
+                // After ~1.1s of silence/near-zero level, try the next ranked mic.
+                if (micChunkCount >= 11 && micMaxPeak < 150)
+                {
+                    micSwitching = true;
+                    int mySession = session;
+                    uiDispatcher.BeginInvoke((Action)delegate { FallbackMic(mySession, false); });
+                }
+            }
+        }
+
+        void OnRecorderError(string msg)
+        {
+            int mySession = session;
+            uiDispatcher.BeginInvoke((Action)delegate
+            {
+                if (mySession != session || !recorder.IsRecording) return;
+                if (micCandidates != null && micIndex + 1 < micCandidates.Count && !micSwitching)
+                {
+                    micSwitching = true;
+                    FallbackMic(mySession, true);
+                    return;
+                }
+                Discard();
+                overlay.ShowMessage(msg, Bubble.Amber, 4000);
+            });
+        }
+
+        void FallbackMic(int mySession, bool keepPreviousPcm)
+        {
+            if (mySession != session || !recorder.IsRecording) return;
+            byte[] prev = recorder.Stop();
+            if (keepPreviousPcm && prev.Length > 0)
+            {
+                if (carriedPcm == null) carriedPcm = new MemoryStream();
+                carriedPcm.Write(prev, 0, prev.Length);
+            }
+            bool opened = false;
+            while (micIndex + 1 < micCandidates.Count)
+            {
+                micIndex++;
+                try
+                {
+                    recorder.Start(micCandidates[micIndex].Id);
+                    opened = true;
+                    break;
+                }
+                catch (Exception e) { Store.Log("Mic fallback failed for " + micCandidates[micIndex].Name + ": " + e.Message); }
+            }
+            if (!opened)
+            {
+                Discard();
+                overlay.ShowMessage("Couldn't switch to a backup microphone.", Bubble.Amber, 4000);
+                return;
+            }
+            micChunkCount = 0;
+            micMaxPeak = 0;
+            micSwitching = false;
+            overlay.ShowNote("Using " + micCandidates[micIndex].Name);
+        }
 
         void Begin()
         {
@@ -228,16 +327,39 @@ namespace Yappity
                 ShowWindow(true);
                 return;
             }
-            try
+
+            micCandidates = BuildMicCandidates();
+            micIndex = 0;
+            micChunkCount = 0;
+            micMaxPeak = 0;
+            micSwitching = false;
+            if (carriedPcm != null) { carriedPcm.Dispose(); carriedPcm = null; }
+
+            Exception lastOpenErr = null;
+            bool opened = false;
+            while (micIndex < micCandidates.Count)
             {
-                recorder.Start();
+                try
+                {
+                    recorder.Start(micCandidates[micIndex].Id);
+                    opened = true;
+                    break;
+                }
+                catch (Exception e)
+                {
+                    lastOpenErr = e;
+                    Store.Log("Mic " + micCandidates[micIndex].Name + " failed: " + e.Message);
+                    micIndex++;
+                }
             }
-            catch (Exception e)
+            if (!opened)
             {
-                Store.Log(e.Message);
-                overlay.ShowMessage(e.Message, Bubble.Amber, 5000);
+                string err = lastOpenErr != null ? lastOpenErr.Message : "Could not open any microphone.";
+                overlay.ShowMessage(err, Bubble.Amber, 5000);
                 return;
             }
+
+            if (Settings.Sounds) Sounds.PlayStart();
             startedAt = DateTime.UtcNow;
             IntPtr target = Native.GetForegroundWindow();
             bool canLiveType = hasLocal && Settings.LiveWords == "type" && Settings.Output != "history" && Paster.CanLiveType(target);
@@ -257,6 +379,7 @@ namespace Yappity
             maxTimer.Start();
             SetTray(recordingIcon);
             overlay.ShowListening();
+            if (micIndex > 0) overlay.ShowNote("Using " + micCandidates[micIndex].Name);
         }
 
         void OnLiveError(LiveState ls, string err)
@@ -277,8 +400,8 @@ namespace Yappity
             uiDispatcher.BeginInvoke((Action)delegate
             {
                 if (ls.Session != session || !recorder.IsRecording) return;
-                if (!ls.TypingMode) { overlay.ShowLiveText(text); return; }
-                if (ls.TypingStopped) return;
+                overlay.ShowLiveText(text);
+                if (!ls.TypingMode || ls.TypingStopped) return;
                 ls.Pending = text;
                 if (!ls.Busy) ls.DrainTask = DrainLiveTyping(ls);
             });
@@ -346,6 +469,14 @@ namespace Yappity
             maxTimer.Stop();
             hook.Recording = false;
             byte[] pcm = recorder.Stop();
+            if (Settings.Sounds) Sounds.PlayStop();
+            if (carriedPcm != null)
+            {
+                if (pcm.Length > 0) carriedPcm.Write(pcm, 0, pcm.Length);
+                pcm = carriedPcm.ToArray();
+                carriedPcm.Dispose();
+                carriedPcm = null;
+            }
             var st = liveStream;
             liveStream = null;
             var ls = live;

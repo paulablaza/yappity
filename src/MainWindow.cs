@@ -110,8 +110,8 @@ namespace Yappity
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
             try
             {
-                var ico = System.Drawing.Icon.ExtractAssociatedIcon(System.Windows.Forms.Application.ExecutablePath);
-                Icon = Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                using (var ico = System.Drawing.Icon.ExtractAssociatedIcon(System.Windows.Forms.Application.ExecutablePath))
+                    Icon = Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             }
             catch (Exception) { }
 
@@ -264,6 +264,7 @@ namespace Yappity
     internal sealed class HistoryPage : Grid
     {
         readonly App app;
+        readonly Field search = new Field("Search yaps...", false, false);
         readonly Scroller scroller = new Scroller();
         readonly StackPanel list = new StackPanel { Margin = new Thickness(24, 2, 24, 16) };
         readonly TextBlock footer;
@@ -278,11 +279,17 @@ namespace Yappity
         public HistoryPage(App app)
         {
             this.app = app;
+            RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
+            search.Margin = new Thickness(24, 2, 24, 10);
+            search.TextChanged += delegate { Reload(); };
+            Children.Add(search);
+
             var host = (ScrollViewer)scroller.Children[0];
             host.Content = list;
+            Grid.SetRow(scroller, 1);
             Children.Add(scroller);
 
             var bar = new Grid { Margin = new Thickness(28, 10, 28, 16) };
@@ -295,12 +302,13 @@ namespace Yappity
             clear.MouseLeftButtonUp += delegate { ClearAll(); };
             bar.Children.Add(footer);
             bar.Children.Add(clear);
-            Grid.SetRow(bar, 1);
+            Grid.SetRow(bar, 2);
             Children.Add(bar);
 
             toast.Background = K.B(K.Text);
             toast.Child = K.T("", 13, K.Bg, FontWeights.SemiBold);
             toast.RenderTransform = new TranslateTransform();
+            Grid.SetRowSpan(toast, 3);
             Children.Add(toast);
             toastTimer.Tick += delegate
             {
@@ -317,17 +325,41 @@ namespace Yappity
         {
             list.Children.Clear();
             int n = app.History.Count;
-            if (n == 0) list.Children.Add(Empty());
+            search.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (n == 0)
+            {
+                list.Children.Add(Empty());
+                footer.Text = "";
+                clear.Visibility = Visibility.Collapsed;
+                first = false;
+                return;
+            }
+
+            string q = (search.Text ?? "").Trim();
             int i = 0;
             foreach (var e in app.History)
             {
+                if (q.Length > 0)
+                {
+                    bool hit = ((e.Text ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                        ((e.Raw ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0);
+                    if (!hit) continue;
+                }
                 var card = Card(e);
                 list.Children.Add(card);
                 if (first && i < 12) K.Rise(card, i * 35);
                 i++;
             }
+            if (i == 0)
+            {
+                var none = K.Wrap("No yaps match \"" + q + "\".", 13.5, K.Muted);
+                none.Margin = new Thickness(6, 20, 6, 0);
+                list.Children.Add(none);
+            }
             first = false;
-            footer.Text = n == 0 ? "" : n + (n == 1 ? " yap" : " yaps") + "  ·  double-click one to copy it";
+            footer.Text = q.Length > 0
+                ? i + " of " + n + (n == 1 ? " yap" : " yaps")
+                : n + (n == 1 ? " yap" : " yaps") + "  \u00B7  double-click one to copy it";
             clear.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -375,11 +407,14 @@ namespace Yappity
             K.Hover(card, bg, K.Surface, K.Dark ? K.Hex(0x212127) : K.Hex(0xFAFAFC));
 
             var stack = new StackPanel();
-            var meta = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 5) };
+            var metaRow = new Grid { Margin = new Thickness(0, 0, 0, 5) };
+            metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            metaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var meta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var local = e.TimeUtc.ToLocalTime();
             string when = local.Date == DateTime.Today ? local.ToString("h:mm tt") :
                 local.Date == DateTime.Today.AddDays(-1) ? "Yesterday, " + local.ToString("h:mm tt") : local.ToString("MMM d, h:mm tt");
-            if (e.Seconds > 0) when += "  ·  " + (e.Seconds < 60 ? Math.Max(1, (int)Math.Round(e.Seconds)) + "s" : ((int)e.Seconds / 60) + "m " + ((int)e.Seconds % 60) + "s");
+            if (e.Seconds > 0) when += "  \u00B7  " + (e.Seconds < 60 ? Math.Max(1, (int)Math.Round(e.Seconds)) + "s" : ((int)e.Seconds / 60) + "m " + ((int)e.Seconds % 60) + "s");
             meta.Children.Add(K.T(when, 12, K.Muted, FontWeights.Normal));
             if (e.Failed)
             {
@@ -387,7 +422,20 @@ namespace Yappity
                 badge.Child = K.T("Didn't send", 11.5, K.Warn, FontWeights.SemiBold);
                 meta.Children.Add(badge);
             }
-            stack.Children.Add(meta);
+            metaRow.Children.Add(meta);
+            if (!e.Failed && !string.IsNullOrEmpty(e.Text))
+            {
+                var copyAgain = K.T("Copy again", 12, K.Accent, FontWeights.SemiBold);
+                copyAgain.Tag = "action";
+                copyAgain.Cursor = Cursors.Hand;
+                copyAgain.VerticalAlignment = VerticalAlignment.Center;
+                copyAgain.MouseEnter += delegate { copyAgain.Opacity = 0.7; };
+                copyAgain.MouseLeave += delegate { copyAgain.Opacity = 1; };
+                copyAgain.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs ev) { ev.Handled = true; Copy(e.Text); };
+                Grid.SetColumn(copyAgain, 1);
+                metaRow.Children.Add(copyAgain);
+            }
+            stack.Children.Add(metaRow);
 
             bool open = e.Id == openId;
             var text = K.Wrap(e.Failed ? (e.Error ?? "Failed") : (e.Text ?? ""), 14.5, e.Failed ? K.Muted : K.Text);
@@ -576,6 +624,7 @@ namespace Yappity
             clearTimer.Stop();
             armed = false;
             clear.Text = "Clear all";
+            StopAudio();
             foreach (var e in app.History) Store.DeleteAudio(e);
             app.History.Clear();
             Store.SaveHistory(app.History);
@@ -596,6 +645,9 @@ namespace Yappity
         readonly Picker presets = new Picker();
         readonly TextBlock shortcutHint = K.Wrap("", 12.5, K.Muted);
         readonly Picker mode = new Picker(), output = new Picker(), bubble = new Picker(), speech = new Picker(), cleanup = new Picker(), language = new Picker(), theme = new Picker(), keep = new Picker(), style = new Picker();
+        readonly PillButton resetSpot = new PillButton("Reset spot", false);
+        readonly StackPanel micList = new StackPanel();
+        readonly Picker addMic = new Picker();
         readonly Picker localModel = new Picker(), liveWords = new Picker();
         readonly PillButton localAction = new PillButton("Download", false);
         readonly Toggle localOnly = new Toggle();
@@ -618,6 +670,7 @@ namespace Yappity
         readonly StackPanel fixesPanel = new StackPanel { Visibility = Visibility.Collapsed };
         readonly TextBlock wordsStatus = K.Wrap("", 12.5, K.Muted);
         readonly Toggle startup = new Toggle();
+        readonly Toggle sounds = new Toggle();
         readonly DispatcherTimer saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         CancellationTokenSource localCts;
         int shortcutVk, shortcutMods;
@@ -708,8 +761,26 @@ namespace Yappity
             g1.Add(Group.Row("Shortcut", shortcutHint, shortcutRight));
             g1.Add(Group.Row("Mode", modeHint, mode));
             g1.Add(Group.Row("When you're done", outputHint, output));
-            g1.Add(Group.Row("Bubble", bubbleHint, bubble));
+            var bubbleRight = new StackPanel { Orientation = Orientation.Horizontal };
+            resetSpot.Margin = new Thickness(8, 0, 0, 0);
+            bubbleRight.Children.Add(bubble);
+            bubbleRight.Children.Add(resetSpot);
+            g1.Add(Group.Row("Bubble", bubbleHint, bubbleRight));
             page.Children.Add(g1);
+
+            // Microphone priority
+            page.Children.Add(Heading("Microphone"));
+            var gMic = new Group();
+            var micBlock = new StackPanel { Margin = new Thickness(16, 12, 14, 14) };
+            var micHint = K.Wrap("Uses your top connected mic first, and falls back down the list (then System default) if one is unplugged or silent.", 12.5, K.Muted);
+            micHint.Margin = new Thickness(0, 0, 0, 10);
+            micBlock.Children.Add(micHint);
+            micBlock.Children.Add(micList);
+            var micAddRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            micAddRow.Children.Add(addMic);
+            micBlock.Children.Add(micAddRow);
+            gMic.Add(micBlock);
+            page.Children.Add(gMic);
 
             // Models
             page.Children.Add(Heading("Models"));
@@ -805,6 +876,7 @@ namespace Yappity
             // Other
             page.Children.Add(Heading("Other"));
             var g4 = new Group();
+            g4.Add(Group.Row("Sounds", K.Wrap("Play a soft chime when recording starts and stops.", 12.5, K.Muted), sounds));
             g4.Add(Group.Row("Keep recordings", keepHint, keep));
             g4.Add(Group.Row("Theme", themeHint, theme));
             g4.Add(InstallRow());
@@ -821,8 +893,33 @@ namespace Yappity
             saveTimer.Tick += delegate { saveTimer.Stop(); Save(); };
             key.TextChanged += delegate { Changed(); };
             fixes.TextChanged += delegate { Changed(); };
-            foreach (var p in new[] { mode, output, bubble, speech, cleanup, language, keep, style, liveWords })
+            foreach (var p in new[] { mode, output, speech, cleanup, language, keep, style, liveWords })
                 p.Changed += delegate { Hints(); RefreshCleanupVisibility(); Changed(); };
+            bubble.Changed += delegate
+            {
+                app.ResetBubbleSpots();
+                Hints();
+                RefreshSpotButton();
+                Changed();
+            };
+            resetSpot.Click += delegate
+            {
+                app.ResetBubbleSpots();
+                RefreshSpotButton();
+            };
+            sounds.Changed += delegate { Changed(); };
+            addMic.Opening += RefreshAddMicChoices;
+            addMic.Changed += delegate
+            {
+                string picked = addMic.Value;
+                if (!string.IsNullOrEmpty(picked) && !app.Settings.MicPriority.Contains(picked))
+                {
+                    app.Settings.MicPriority.Add(picked);
+                    Store.SaveSettings(app.Settings);
+                    RebuildMicList();
+                }
+                RefreshAddMicChoices();
+            };
             localModel.Changed += delegate
             {
                 Hints();
@@ -955,7 +1052,10 @@ namespace Yappity
         public void Opened()
         {
             Usage();
-            if (key.Text.Length == 0) key.Box.Focus();
+            RebuildMicList();
+            RefreshAddMicChoices();
+            RefreshSpotButton();
+            if (key.Text.Length == 0) key.FocusInput();
         }
 
         // ---- Shortcut recording ----
@@ -1072,8 +1172,12 @@ namespace Yappity
             localModel.Value = s.LocalModel;
             liveWords.Value = s.LiveWords;
             localOnly.IsOn = s.LocalOnly;
+            sounds.IsOn = s.Sounds;
             RefreshCleanupVisibility();
             RefreshLocalUi();
+            RebuildMicList();
+            RefreshAddMicChoices();
+            RefreshSpotButton();
             RebuildWordList();
             fixes.Text = app.Words.FixesText;
             UpdateFixesSummary();
@@ -1111,6 +1215,7 @@ namespace Yappity
             s.LocalModel = localModel.Value;
             s.LiveWords = liveWords.Value;
             s.LocalOnly = localOnly.IsOn;
+            s.Sounds = sounds.IsOn;
             app.ApplySettings();
             SaveWords();
             app.PruneAudio();
@@ -1322,6 +1427,93 @@ namespace Yappity
                     localStatus.Foreground = K.B(K.Danger);
                 }
             }
+        }
+
+        void RefreshSpotButton()
+        {
+            bool hasSpots = app.Settings.BubbleSpots != null && app.Settings.BubbleSpots.Count > 0;
+            resetSpot.Visibility = hasSpots ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        void RefreshAddMicChoices()
+        {
+            var connected = Recorder.ListDevices();
+            var list = new List<Choice>();
+            foreach (var d in connected)
+            {
+                bool already = false;
+                foreach (string m in app.Settings.MicPriority)
+                    if (string.Equals(m, d.Name, StringComparison.OrdinalIgnoreCase)) { already = true; break; }
+                if (!already) list.Add(new Choice(d.Name, d.Name, ""));
+            }
+            if (list.Count == 0) list.Add(new Choice("", "No other mics connected", ""));
+            addMic.SetChoices(list.ToArray());
+            addMic.Value = "";
+            addMic.Text = "Add mic";
+        }
+
+        void RebuildMicList()
+        {
+            micList.Children.Clear();
+            var connected = Recorder.ListDevices();
+            var liveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in connected) liveNames.Add(d.Name);
+
+            var list = app.Settings.MicPriority;
+            for (int i = 0; i < list.Count; i++)
+            {
+                int idx = i;
+                string name = list[i];
+                bool online = liveNames.Contains(name);
+                var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var title = K.T((i + 1) + ". " + name + (online ? "" : " (not connected)"), 13, online ? K.Text : K.Muted, FontWeights.Normal);
+                title.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(title);
+
+                var btns = new StackPanel { Orientation = Orientation.Horizontal };
+                if (i > 0) btns.Children.Add(MicStep("\u2191", "Move up", delegate { MoveMic(idx, -1); }));
+                if (i + 1 < list.Count) btns.Children.Add(MicStep("\u2193", "Move down", delegate { MoveMic(idx, 1); }));
+                btns.Children.Add(MicStep("\u00D7", "Remove", delegate
+                {
+                    app.Settings.MicPriority.RemoveAt(idx);
+                    Store.SaveSettings(app.Settings);
+                    RebuildMicList();
+                    RefreshAddMicChoices();
+                }));
+                Grid.SetColumn(btns, 1);
+                row.Children.Add(btns);
+                micList.Children.Add(row);
+            }
+            var fallback = K.T((list.Count + 1) + ". System default (last fallback)", 13, K.Muted, FontWeights.Normal);
+            fallback.Margin = new Thickness(0, 2, 0, 0);
+            micList.Children.Add(fallback);
+        }
+
+        void MoveMic(int index, int delta)
+        {
+            var list = app.Settings.MicPriority;
+            int target = index + delta;
+            if (target < 0 || target >= list.Count) return;
+            string item = list[index];
+            list[index] = list[target];
+            list[target] = item;
+            Store.SaveSettings(app.Settings);
+            RebuildMicList();
+        }
+
+        static TextBlock MicStep(string glyph, string tip, Action click)
+        {
+            var t = K.T(glyph, 13.5, K.Muted, FontWeights.SemiBold);
+            t.Margin = new Thickness(8, 0, 2, 0);
+            t.Cursor = Cursors.Hand;
+            t.ToolTip = tip;
+            t.MouseEnter += delegate { t.Foreground = K.B(K.Text); };
+            t.MouseLeave += delegate { t.Foreground = K.B(K.Muted); };
+            t.MouseLeftButtonUp += delegate { click(); };
+            return t;
         }
 
         static void Open(string url)
