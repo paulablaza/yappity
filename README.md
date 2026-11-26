@@ -132,7 +132,7 @@ time you want the window back. Turn on **Start with Windows** in Settings if you
 | Cleanup | Qwen 3.8 27B (default), gpt-oss-120b, gpt-oss-20b, or off |
 | Style | **Raw** (exactly what Whisper heard), **Clean up** (one block, the way you said it), **Clean up and format** (lists with dashes, short paragraphs) or **Organize** (a clear grouped message, every point a full sentence) |
 | Language | Auto, **English + Tagalog** for Taglish, or one fixed language |
-| Words to spell right | Names and slang Whisper keeps getting wrong, separated by commas |
+| Your dictionary | **Words to spell right** (names and slang Whisper keeps getting wrong) and **Fixes** (one per line, like `yapity -> Yappity`). Export it as a file and import it on your other PC |
 | Keep recordings | 1, 3, 7 (default) or 30 days, or don't keep them. Failed ones always stay 30 days |
 | Theme | Match Windows, light or dark |
 | Start with Windows | Opens Yappity quietly in your tray when you sign in |

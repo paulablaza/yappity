@@ -45,6 +45,7 @@ auto-property initializers. Use `string.Format` or `+`, explicit null checks, an
 | `src/Bubble.cs` | The floating bubble with Yappy-chan, click-through and never focused |
 | `src/MainWindow.cs` | History and Settings window |
 | `src/Kit.cs` | Colors, animation helpers and the small WPF controls (toggle, picker, field, group) |
+| `src/WordBook.cs` | The user dictionary in `dictionary.json`: spelling hints for Whisper, fixes applied after cleanup, export and import (merge). The file format is meant to be shared with Android |
 | `src/Store.cs` | Settings, history, saved recordings and the log in `%APPDATA%\Yappity` (or `YappityData` next to the exe in portable mode) |
 | `src/Installer.cs` | Install to `%LOCALAPPDATA%\Programs\Yappity`, Start menu, Installed apps entry, `--uninstall` |
 | `src/Ui.cs` | Light/dark detection and the tray menu colors |
@@ -86,6 +87,7 @@ bin\Yappity.exe --record-test 3 mic.wav            # record from the mic
 bin\Yappity.exe --bubble-test top out              # renders out-listening.png, out-working.png, out-done.png
 bin\Yappity.exe --tray-icons tray.png              # the three tray icon states
 bin\Yappity.exe --settings                         # open straight to Settings
+bin\Yappity.exe --dict-test lines.txt out.txt      # runs each line through the dictionary fixes, no Groq
 bin\Yappity.exe --type-test text.txt out.txt       # delivers text into a test box and checks every character arrived
 ```
 

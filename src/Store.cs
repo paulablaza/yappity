@@ -18,7 +18,7 @@ namespace Yappity
         public string SpeechModel { get; set; }
         public string CleanupModel { get; set; }  // empty means no cleanup
         public string Language { get; set; }      // empty = auto, "mixed-tl" = English + Tagalog, or a code
-        public string Vocabulary { get; set; }
+        public string Vocabulary { get; set; }    // old comma list, moved into dictionary.json (WordBook) on first run
         public string Bubble { get; set; }        // where the "Yap away" bubble shows up
         public string Style { get; set; }         // "clean" or "format" (lists and paragraphs)
 
@@ -177,7 +177,7 @@ namespace Yappity
             catch (Exception) { }
         }
 
-        static void WriteAtomic(string path, string content)
+        internal static void WriteAtomic(string path, string content)
         {
             string tmp = path + ".tmp";
             File.WriteAllText(tmp, content, new UTF8Encoding(false));

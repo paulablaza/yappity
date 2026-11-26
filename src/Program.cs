@@ -34,6 +34,17 @@ namespace Yappity
                 File.WriteAllText(args[2], sb.ToString(), Encoding.UTF8);
                 return 0;
             }
+            if (args.Length >= 3 && args[0] == "--dict-test")
+            {
+                // Runs each line of the input file through the dictionary fixes, no Groq involved.
+                var words = WordBook.Load(Store.LoadSettings());
+                var sb = new StringBuilder();
+                sb.AppendLine("PROMPT: " + words.ToPrompt()).AppendLine();
+                foreach (string line in File.ReadAllLines(args[1], Encoding.UTF8))
+                    if (line.Trim().Length > 0) sb.AppendLine("IN:  " + line).AppendLine("OUT: " + words.Apply(line)).AppendLine();
+                File.WriteAllText(args[2], sb.ToString(), Encoding.UTF8);
+                return 0;
+            }
             // The Store copy is installed and removed by Windows, not by Yappity.
             if (StoreApp.IsPackaged && args.Length >= 1 && (args[0] == "--install" || args[0] == "--uninstall"))
                 return 1;
@@ -175,11 +186,12 @@ namespace Yappity
                 int chunk;
                 if (!int.TryParse(Environment.GetEnvironmentVariable("YAPPITY_CHUNK_SECONDS"), out chunk)) chunk = 600;
                 int parts = 0;
-                string raw = App.TranscribeLong(key, speechModel, wav, lang, s.Vocabulary, chunk,
+                var words = WordBook.Load(s);
+                string raw = App.TranscribeLong(key, speechModel, wav, lang, words.ToPrompt(), chunk,
                     delegate(int part, int total) { parts = total; }).GetAwaiter().GetResult();
                 long whisperMs = sw.ElapsedMilliseconds;
                 sw.Restart();
-                string clean = cleanModel.Length > 0 ? Groq.Cleanup(key, cleanModel, raw).GetAwaiter().GetResult() : raw;
+                string clean = words.Apply(cleanModel.Length > 0 ? Groq.Cleanup(key, cleanModel, raw).GetAwaiter().GetResult() : raw);
                 long cleanupMs = sw.ElapsedMilliseconds;
                 File.WriteAllText(outPath,
                     speechModel + " + " + cleanModel + "  (parts: " + Math.Max(1, parts) + ")" + Environment.NewLine + "RAW (" + whisperMs + " ms): " + raw + Environment.NewLine +

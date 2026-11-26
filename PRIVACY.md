@@ -15,8 +15,9 @@ put in yourself:
 2. **That text**, to a language model on Groq that removes filler words and fixes punctuation.
    If you pick the Raw style, this step is skipped.
 
-If you add words to the vocabulary list in Settings, those words go along with the recording so
-Whisper spells them right.
+If you add words to your dictionary in Settings, those words go along with the recording so
+Whisper spells them right. Fixes are applied on your PC and are never sent anywhere. Your
+dictionary is saved on your PC, and export only writes a file where you choose.
 
 That's it. Yappity doesn't send anything to me or to anyone else, and it doesn't send anything
 when you're not recording. Groq handles your audio and text under its own terms and privacy

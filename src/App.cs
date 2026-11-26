@@ -20,6 +20,7 @@ namespace Yappity
 
         public readonly Settings Settings;
         public readonly List<HistoryEntry> History;
+        public readonly WordBook Words;
 
         readonly NotifyIcon tray = new NotifyIcon();
         readonly KeyboardHook hook = new KeyboardHook();
@@ -37,6 +38,7 @@ namespace Yappity
         {
             Settings = Store.LoadSettings();
             History = Store.LoadHistory();
+            Words = WordBook.Load(Settings);
 
             int iconSize = Math.Max(16, SystemInformation.SmallIconSize.Width);
             idleIcon = Icons.Tray(iconSize * 2, Color.Empty);
@@ -271,7 +273,7 @@ namespace Yappity
                     overlay.ShowWorking("Tidying up");
                     text = await CleanupWithBackup(key, cleanupModel, raw);
                 }
-                text = Tidy(text);
+                text = Tidy(Words.Apply(text));
 
                 if (entry == null)
                 {
@@ -355,7 +357,7 @@ namespace Yappity
         Task<string> TranscribeAll(string key, byte[] wav)
         {
             return TranscribeLong(key, Groq.Find(Groq.SpeechModels, Settings.SpeechModel).Id, wav,
-                Settings.Language, Settings.Vocabulary, ChunkSeconds,
+                Settings.Language, Words.ToPrompt(), ChunkSeconds,
                 delegate(int part, int total) { overlay.ShowWorking("Writing it down, part " + part + " of " + total); });
         }
 
