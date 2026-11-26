@@ -25,7 +25,7 @@ namespace Yappity
         public string Theme { get; set; }         // "system", "light" or "dark"
         public int KeepAudioDays { get; set; }    // how long recordings stay in History, 0 = delete after it works
         public string LocalModel { get; set; }    // "", "tiny" or "small" (Moonshine local STT)
-        public string LiveWords { get; set; }     // "bubble" (default) or "type"
+        public string LiveWords { get; set; }     // "bubble" (default) or "off"
         public bool LocalOnly { get; set; }       // true = keep everything on this PC, never call Groq
         public bool Sounds { get; set; }          // soft start/stop chime
         public List<string> MicPriority { get; set; } // ordered preferred mic names (System default is always last)
@@ -149,6 +149,7 @@ namespace Yappity
                     if (s.BubbleSpots == null) s.BubbleSpots = new Dictionary<string, string>();
                     if (!s.SetupCompleted && (!string.IsNullOrEmpty(s.ApiKeyProtected) || !string.IsNullOrEmpty(s.LocalModel)))
                         s.SetupCompleted = true;
+                    s.LiveWords = string.Equals(s.LiveWords, "off", StringComparison.OrdinalIgnoreCase) ? "off" : "bubble";
                     NormalizeAppStyles(s);
                     if (s.LastUpdateCheckUtc == null) s.LastUpdateCheckUtc = "";
                     if (s.LatestKnownVersion == null) s.LatestKnownVersion = "";

@@ -40,6 +40,34 @@ New-Item -ItemType Directory -Force $img | Out-Null
 
 & (Join-Path $PSScriptRoot 'build.ps1') -Out 'bin\msix\Yappity.exe'
 
+# Bundle Moonshine native DLLs inside the Store package so no executable PE files
+# are ever downloaded at runtime (Microsoft Store policy 10.2 / PE signing).
+$moonWhlUrl = 'https://files.pythonhosted.org/packages/7f/07/aafde753e2819bc5dca333b45a90f3dad475a41da2c97ddd60ccc6e37479/moonshine_voice-0.1.6-py3-none-win_amd64.whl'
+$moonWhlSha = '29A54F9249D41735DB62B1F97272905CF114554F293C166F0F4F81655A4A2CFC'
+$moonWhl = Join-Path $PSScriptRoot '.tools\moonshine_voice-0.1.6-py3-none-win_amd64.whl'
+New-Item -ItemType Directory -Force (Split-Path $moonWhl) | Out-Null
+if (-not (Test-Path $moonWhl)) {
+    Write-Host "Downloading Moonshine native runtime wheel..."
+    Invoke-WebRequest $moonWhlUrl -OutFile $moonWhl -UseBasicParsing
+}
+$actualSha = (Get-FileHash $moonWhl -Algorithm SHA256).Hash
+if ($actualSha -ne $moonWhlSha) {
+    Remove-Item $moonWhl -Force -ErrorAction SilentlyContinue
+    throw "Moonshine wheel checksum mismatch ($actualSha vs $moonWhlSha)"
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($moonWhl)
+try {
+    foreach ($entryName in 'moonshine_voice/moonshine.dll', 'moonshine_voice/onnxruntime.dll') {
+        $entry = $zip.GetEntry($entryName)
+        if (-not $entry) { throw "Missing $entryName in wheel" }
+        $destFile = Join-Path $stage ([System.IO.Path]::GetFileName($entryName))
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destFile, $true)
+    }
+} finally {
+    $zip.Dispose()
+}
+
 (Get-Content packaging\AppxManifest.xml -Raw).Replace('$VERSION$', $version).Replace('$ARCH$', $Arch) |
     Set-Content (Join-Path $stage 'AppxManifest.xml') -Encoding UTF8
 

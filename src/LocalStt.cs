@@ -22,18 +22,18 @@ namespace Yappity
         {
             new Choice("", "Off (0 MB)",
                 "No local model is loaded or downloaded. Yappity uses Groq in the cloud and keeps idle RAM around 2 to 3 MB."),
-            new Choice("tiny", "Tiny (70 MB disk, 120 MB RAM)",
-                "Recommended. Shows English words live as you talk and steps in automatically when you're offline or have no Groq key."),
-            new Choice("small", "Small (165 MB disk, 400 MB RAM)",
-                "More accurate English live preview and offline fallback, using more disk space and memory."),
+            new Choice("tiny", "Tiny (62 MB download, ~120 MB RAM)",
+                "Fast English live words as you talk and automatic offline backup when you have no internet or Groq key."),
+            new Choice("small", "Small (136 MB download, ~400 MB RAM)",
+                "More accurate English live words and offline backup, using more disk space and memory."),
         };
 
         public static readonly Choice[] LiveModes =
         {
             new Choice("bubble", "Show in bubble",
-                "Words appear inside the Yappity bubble while you talk, then the clean final text lands when you're done. English only."),
-            new Choice("type", "Type into the app",
-                "Words type straight into your focused app while you talk, then swap for the clean final text on release if focus stayed in the same window. English only; works best in Toggle mode."),
+                "Words appear inside the Yappity bubble while you talk, then the clean final text lands once you stop. English only."),
+            new Choice("off", "Off",
+                "Keep the bubble minimal with no live preview while you talk."),
         };
 
         sealed class ModelFile
@@ -133,6 +133,7 @@ namespace Yappity
         static extern int moonshine_transcribe_stream(
             int handle, int stream, uint flags, out IntPtr out_transcript);
 
+        static string BundledRuntimeDir { get { return AppDomain.CurrentDomain.BaseDirectory; } }
         static string RuntimeDir { get { return Path.Combine(Store.ModelsDir, "runtime"); } }
 
         static string ModelDir(string id)
@@ -144,12 +145,26 @@ namespace Yappity
 
         public static bool IsSupported(string id) { return id == "tiny" || id == "small"; }
 
-        public static bool IsRuntimeReady()
+        static bool HasRuntimeDlls(string dir)
         {
-            string dir = RuntimeDir;
-            return File.Exists(Path.Combine(dir, ".ready")) &&
+            return !string.IsNullOrEmpty(dir) &&
                 File.Exists(Path.Combine(dir, "moonshine.dll")) &&
                 File.Exists(Path.Combine(dir, "onnxruntime.dll"));
+        }
+
+        // Prefers DLLs bundled beside the exe (used by the Store MSIX package so no executable PE
+        // files are ever downloaded at runtime); standalone builds fall back to AppData\Yappity\models\runtime.
+        static string ActiveRuntimeDir()
+        {
+            if (HasRuntimeDlls(BundledRuntimeDir)) return BundledRuntimeDir;
+            if (!StoreApp.IsPackaged && File.Exists(Path.Combine(RuntimeDir, ".ready")) && HasRuntimeDlls(RuntimeDir))
+                return RuntimeDir;
+            return null;
+        }
+
+        public static bool IsRuntimeReady()
+        {
+            return ActiveRuntimeDir() != null;
         }
 
         public static bool IsDownloaded(string id)
@@ -169,6 +184,51 @@ namespace Yappity
             return "Off";
         }
 
+        public static long ModelWeightsBytes(string id)
+        {
+            if (!IsSupported(id)) return 0;
+            long sum = 0;
+            foreach (var f in id == "tiny" ? TinyFiles : SmallFiles) sum += f.Size;
+            return sum;
+        }
+
+        public static long DownloadBytes(string id)
+        {
+            if (!IsSupported(id)) return 0;
+            long rt = (IsRuntimeReady() || StoreApp.IsPackaged) ? 0 : RuntimeSize;
+            return ModelWeightsBytes(id) + rt;
+        }
+
+        public static long InstalledBytes(string id)
+        {
+            if (!IsSupported(id)) return 0;
+            long total = DirBytes(ModelDir(id));
+            string other = id == "tiny" ? "small" : "tiny";
+            if (!StoreApp.IsPackaged && !HasRuntimeDlls(BundledRuntimeDir) && !IsDownloaded(other))
+                total += DirBytes(RuntimeDir);
+            return total;
+        }
+
+        public static string FormatSize(long bytes)
+        {
+            if (bytes <= 0) return "0 MB";
+            double mb = bytes / (1024.0 * 1024.0);
+            return mb >= 100 ? Math.Round(mb) + " MB" : mb.ToString("0") + " MB";
+        }
+
+        static long DirBytes(string dir)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return 0;
+            long sum = 0;
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                    try { sum += new FileInfo(f).Length; } catch (Exception) { }
+            }
+            catch (Exception) { }
+            return sum;
+        }
+
         // ---- Download and checksum verification ----
 
         static readonly HttpClient Http = CreateHttp();
@@ -183,7 +243,7 @@ namespace Yappity
             return h;
         }
 
-        public static async Task EnsureDownloaded(string id, Action<string> status, CancellationToken ct)
+        public static async Task EnsureDownloaded(string id, Action<string, int> progress, CancellationToken ct)
         {
             if (!IsSupported(id)) return;
             await DownloadGate.WaitAsync(ct).ConfigureAwait(false);
@@ -191,10 +251,38 @@ namespace Yappity
             {
                 Directory.CreateDirectory(Store.ModelsDir);
                 CleanupStaleTempDirs();
-                if (!IsRuntimeReady()) await DownloadRuntime(status, ct).ConfigureAwait(false);
-                if (!IsDownloaded(id)) await DownloadModel(id, status, ct).ConfigureAwait(false);
+                bool needRuntime = !IsRuntimeReady();
+                if (needRuntime && StoreApp.IsPackaged)
+                    throw new InvalidOperationException("Speech runtime DLLs are missing from this Store package.");
+                bool needModel = !IsDownloaded(id);
+                long modelBytes = needModel ? ModelWeightsBytes(id) : 0;
+                long rtBytes = needRuntime ? RuntimeSize : 0;
+                long totalBytes = modelBytes + rtBytes;
+
+                if (needRuntime)
+                {
+                    await DownloadRuntime(delegate(string msg, long got, long total)
+                    {
+                        int pct = totalBytes > 0 ? PercentInt(got, totalBytes) : PercentInt(got, total);
+                        if (progress != null) progress(msg, pct);
+                    }, ct).ConfigureAwait(false);
+                }
+                if (needModel)
+                {
+                    await DownloadModel(id, delegate(string msg, long got, long total)
+                    {
+                        int pct = totalBytes > 0 ? PercentInt(rtBytes + got, totalBytes) : PercentInt(got, total);
+                        if (progress != null) progress(msg, pct);
+                    }, ct).ConfigureAwait(false);
+                }
             }
             finally { DownloadGate.Release(); }
+        }
+
+        public static void CleanupUnusedRuntimeOnStartup()
+        {
+            if (!IsDownloaded("tiny") && !IsDownloaded("small") && Directory.Exists(RuntimeDir))
+                DeleteDir(RuntimeDir);
         }
 
         static void CleanupStaleTempDirs()
@@ -211,7 +299,7 @@ namespace Yappity
             catch (Exception) { }
         }
 
-        static async Task DownloadRuntime(Action<string> status, CancellationToken ct)
+        static async Task DownloadRuntime(Action<string, long, long> progress, CancellationToken ct)
         {
             string tmp = RuntimeDir + ".tmp." + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(tmp);
@@ -221,10 +309,10 @@ namespace Yappity
                 await DownloadAndVerify(RuntimeUrl, whl, RuntimeSize, RuntimeSha256,
                     delegate(long got, long total)
                     {
-                        if (status != null) status("Downloading speech runtime... " + Percent(got, total));
+                        if (progress != null) progress("Downloading speech runtime... " + Percent(got, total), got, total);
                     }, ct);
 
-                if (status != null) status("Unpacking speech runtime...");
+                if (progress != null) progress("Unpacking speech runtime...", RuntimeSize, RuntimeSize);
                 await Task.Run(delegate
                 {
                     using (var z = ZipFile.OpenRead(whl))
@@ -249,7 +337,7 @@ namespace Yappity
             }
         }
 
-        static async Task DownloadModel(string id, Action<string> status, CancellationToken ct)
+        static async Task DownloadModel(string id, Action<string, long, long> progress, CancellationToken ct)
         {
             string baseUrl = id == "tiny" ? TinyBaseUrl : SmallBaseUrl;
             ModelFile[] files = id == "tiny" ? TinyFiles : SmallFiles;
@@ -271,8 +359,11 @@ namespace Yappity
                     await DownloadAndVerify(baseUrl + f.Name, Path.Combine(tmp, f.Name), f.Size, f.Sha256,
                         delegate(long got, long total)
                         {
-                            if (status != null)
-                                status("Downloading " + DisplayName(id) + " (" + index + "/" + files.Length + ")... " + Percent(doneBefore + got, totalAll));
+                            if (progress != null)
+                            {
+                                long cur = doneBefore + got;
+                                progress("Downloading " + DisplayName(id) + " (" + index + "/" + files.Length + ")... " + Percent(cur, totalAll), cur, totalAll);
+                            }
                         }, ct);
                     doneAll += f.Size;
                 }
@@ -322,20 +413,43 @@ namespace Yappity
             }
         }
 
+        static int PercentInt(long got, long total)
+        {
+            if (total <= 0) return 0;
+            return (int)Math.Min(100, Math.Max(0, (got * 100) / total));
+        }
+
         static string Percent(long got, long total)
         {
             if (total <= 0) return "";
-            int pct = (int)Math.Min(100, Math.Max(0, (got * 100) / total));
-            return pct + "%";
+            return PercentInt(got, total) + "%";
         }
 
-        public static void DeleteModel(string id)
+        public static long DeleteModel(string id)
         {
+            long freed = DirBytes(ModelDir(id));
             if (loadedId == id) Unload();
             string dir = ModelDir(id);
             if (dir != null) DeleteDir(dir);
-            if (!IsDownloaded("tiny") && !IsDownloaded("small") && !dllsLoaded)
-                DeleteDir(RuntimeDir);
+            if (!IsDownloaded("tiny") && !IsDownloaded("small") && !HasRuntimeDlls(BundledRuntimeDir))
+            {
+                if (!dllsLoaded)
+                {
+                    freed += DirBytes(RuntimeDir);
+                    DeleteDir(RuntimeDir);
+                }
+                else
+                {
+                    // Runtime DLLs are still mapped in this process; clear .ready so unused runtime is cleaned on next launch.
+                    try
+                    {
+                        string marker = Path.Combine(RuntimeDir, ".ready");
+                        if (File.Exists(marker)) File.Delete(marker);
+                    }
+                    catch (Exception) { }
+                }
+            }
+            return freed;
         }
 
         static void ReplaceDir(string tmp, string dest)
@@ -375,7 +489,9 @@ namespace Yappity
         static void EnsureDlls()
         {
             if (dllsLoaded) return;
-            string dir = RuntimeDir;
+            string dir = ActiveRuntimeDir();
+            if (dir == null)
+                throw new InvalidOperationException("Speech runtime DLLs are not ready.");
             Native.SetDllDirectory(dir);
             IntPtr ort = Native.LoadLibrary(Path.Combine(dir, "onnxruntime.dll"));
             if (ort == IntPtr.Zero)
@@ -477,16 +593,17 @@ namespace Yappity
 
         // ---- Live streaming session ----
 
-        public static StreamSession StartSession(string id, Action<string> onPartial, Action<string> onError)
+        public static StreamSession StartSession(string id, Action<string, string> onPartial, Action<string> onStatus, Action<string> onError)
         {
             if (!IsDownloaded(id)) return null;
-            return new StreamSession(id, onPartial, onError);
+            return new StreamSession(id, onPartial, onStatus, onError);
         }
 
         internal sealed class StreamSession
         {
             readonly string modelId;
-            readonly Action<string> onPartial;
+            readonly Action<string, string> onPartial;
+            readonly Action<string> onStatus;
             readonly Action<string> onError;
             readonly object qLock = new object();
             readonly Queue<float[]> pending = new Queue<float[]>();
@@ -494,13 +611,16 @@ namespace Yappity
             readonly Thread worker;
             volatile bool stopping;
             volatile bool cancelled;
+            string latestCommitted = "";
+            string latestTentative = "";
             string latest = "";
             public string Error { get; private set; }
 
-            public StreamSession(string id, Action<string> onPartial, Action<string> onError)
+            public StreamSession(string id, Action<string, string> onPartial, Action<string> onStatus, Action<string> onError)
             {
                 modelId = id;
                 this.onPartial = onPartial;
+                this.onStatus = onStatus;
                 this.onError = onError;
                 worker = new Thread(Run);
                 worker.IsBackground = true;
@@ -539,6 +659,8 @@ namespace Yappity
                 int stream = -1;
                 try
                 {
+                    bool cold = loadedId != modelId || transcriber < 0;
+                    if (cold && onStatus != null) onStatus("Loading " + DisplayName(modelId) + "...");
                     if (!EnsureLoaded(modelId))
                     {
                         Error = LastError ?? "Could not load Moonshine.";
@@ -562,6 +684,7 @@ namespace Yappity
                         if (onError != null) onError(Error);
                         return;
                     }
+                    if (cold && onStatus != null) onStatus("");
 
                     var sw = Stopwatch.StartNew();
                     bool addedSinceTranscribe = false;
@@ -635,40 +758,59 @@ namespace Yappity
 
             void UpdatePartial(int handle, int stream)
             {
-                string text = null;
+                string committed = null, tentative = null;
                 lock (Gate)
                 {
                     if (transcriber != handle) return;
                     IntPtr tp;
                     if (moonshine_transcribe_stream(handle, stream, 0, out tp) == 0)
-                        text = ReadTranscript(tp);
+                        ReadTranscriptSplit(tp, out committed, out tentative);
                 }
-                if (text != null && text != latest)
+                if (committed != null && (committed != latestCommitted || tentative != latestTentative))
                 {
-                    latest = text;
-                    if (onPartial != null) onPartial(text);
+                    latestCommitted = committed;
+                    latestTentative = tentative;
+                    latest = JoinParts(committed, tentative);
+                    if (onPartial != null) onPartial(committed, tentative);
                 }
             }
         }
 
+        static string JoinParts(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a)) return b ?? "";
+            if (string.IsNullOrEmpty(b)) return a;
+            return a + " " + b;
+        }
+
         static string ReadTranscript(IntPtr tp)
         {
-            if (tp == IntPtr.Zero) return "";
+            string committed, tentative;
+            ReadTranscriptSplit(tp, out committed, out tentative);
+            return JoinParts(committed, tentative);
+        }
+
+        static void ReadTranscriptSplit(IntPtr tp, out string committed, out string tentative)
+        {
+            committed = "";
+            tentative = "";
+            if (tp == IntPtr.Zero) return;
             var t = (Transcript)Marshal.PtrToStructure(tp, typeof(Transcript));
-            if (t.lines == IntPtr.Zero || t.line_count == 0) return "";
-            var sb = new StringBuilder();
+            if (t.lines == IntPtr.Zero || t.line_count == 0) return;
+            var comp = new StringBuilder();
+            var tent = new StringBuilder();
             int lineSize = Marshal.SizeOf(typeof(TranscriptLine));
             for (ulong i = 0; i < t.line_count; i++)
             {
                 var line = (TranscriptLine)Marshal.PtrToStructure(new IntPtr(t.lines.ToInt64() + (long)i * lineSize), typeof(TranscriptLine));
                 string s = Utf8(line.text).Trim();
-                if (s.Length > 0)
-                {
-                    if (sb.Length > 0) sb.Append(" ");
-                    sb.Append(s);
-                }
+                if (s.Length == 0) continue;
+                var target = line.is_complete != 0 ? comp : tent;
+                if (target.Length > 0) target.Append(" ");
+                target.Append(s);
             }
-            return sb.ToString();
+            committed = comp.ToString();
+            tentative = tent.ToString();
         }
 
         static string Utf8(IntPtr p)

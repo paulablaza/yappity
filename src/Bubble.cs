@@ -50,7 +50,12 @@ namespace Yappity
         readonly StackPanel dots = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         readonly TextBlock label = new TextBlock();
         readonly TextBlock note = new TextBlock();
+        readonly Border livePanel = new Border();
         readonly TextBlock live = new TextBlock();
+        readonly System.Windows.Documents.Run liveCommitted = new System.Windows.Documents.Run();
+        readonly System.Windows.Documents.Run liveTentative = new System.Windows.Documents.Run();
+        bool hasLiveWords;
+        bool showingHint;
         readonly DispatcherTimer frame = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         readonly DispatcherTimer hideTimer = new DispatcherTimer();
         readonly Stopwatch sinceSw = new Stopwatch();
@@ -77,11 +82,11 @@ namespace Yappity
             SizeToContent = SizeToContent.WidthAndHeight;
             Focusable = false;
 
-            pill.CornerRadius = new CornerRadius(25);
+            pill.CornerRadius = new CornerRadius(22);
             pill.MinHeight = 50;
-            pill.Padding = new Thickness(6, 0, 20, 0);
+            pill.Padding = new Thickness(0);
             pill.Background = new SolidColorBrush(Color.FromArgb(242, 22, 22, 26));
-            pill.BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
+            pill.BorderBrush = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255));
             pill.BorderThickness = new Thickness(1);
             pill.Effect = K.Shadow(26, 0.45);
             pill.Cursor = Cursors.SizeAll;
@@ -90,7 +95,7 @@ namespace Yappity
             pill.RenderTransform = pillScale;
             pill.RenderTransformOrigin = new Point(0.5, 0.5);
 
-            // She stands on the bottom edge of the pill and pokes out above it.
+            // She stands on the left edge of the top recording bar and pokes out above it.
             var tg = new TransformGroup();
             tg.Children.Add(figureScale);
             tg.Children.Add(figureMove);
@@ -123,33 +128,39 @@ namespace Yappity
             note.Visibility = Visibility.Collapsed;
             TextOptions.SetTextFormattingMode(note, TextFormattingMode.Display);
 
+            liveCommitted.Foreground = new SolidColorBrush(Color.FromRgb(245, 245, 248));
+            liveTentative.Foreground = new SolidColorBrush(Color.FromRgb(172, 174, 192));
             live.FontFamily = K.Font;
-            live.FontSize = 12.5;
-            live.LineHeight = 17;
-            live.Foreground = new SolidColorBrush(Color.FromRgb(205, 205, 216));
+            live.FontSize = 13.5;
+            live.LineHeight = 19;
             live.TextWrapping = TextWrapping.Wrap;
             live.TextTrimming = TextTrimming.CharacterEllipsis;
-            live.MaxWidth = 360;
-            live.MaxHeight = 36; // up to 2 lines so long text never grows off-screen
-            live.Margin = new Thickness(0, 1, 0, 7);
-            live.Visibility = Visibility.Collapsed;
+            live.MaxWidth = 420;
+            live.MaxHeight = 60; // up to 3 lines cleanly separated under the recording bar
+            live.Inlines.Add(liveCommitted);
+            live.Inlines.Add(liveTentative);
             TextOptions.SetTextFormattingMode(live, TextFormattingMode.Display);
 
-            var top = new StackPanel { Orientation = Orientation.Horizontal, MinHeight = 48, VerticalAlignment = VerticalAlignment.Center };
-            top.Children.Add(status);
-            top.Children.Add(barPanel);
-            top.Children.Add(dots);
-            top.Children.Add(label);
-            top.Children.Add(note);
+            livePanel.Background = new SolidColorBrush(Color.FromArgb(72, 0, 0, 0));
+            livePanel.BorderBrush = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255));
+            livePanel.BorderThickness = new Thickness(0, 1, 0, 0);
+            livePanel.CornerRadius = new CornerRadius(0, 0, 21, 21);
+            livePanel.Padding = new Thickness(16, 10, 16, 12);
+            livePanel.Visibility = Visibility.Collapsed;
+            livePanel.Child = live;
 
-            var col = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            col.Children.Add(top);
-            col.Children.Add(live);
+            var topBar = new StackPanel { Orientation = Orientation.Horizontal, MinHeight = 48, Margin = new Thickness(6, 0, 18, 0), VerticalAlignment = VerticalAlignment.Center };
+            topBar.Children.Add(figure);
+            topBar.Children.Add(status);
+            topBar.Children.Add(barPanel);
+            topBar.Children.Add(dots);
+            topBar.Children.Add(label);
+            topBar.Children.Add(note);
 
-            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Stretch };
-            row.Children.Add(figure);
-            row.Children.Add(col);
-            pill.Child = row;
+            var shell = new StackPanel();
+            shell.Children.Add(topBar);
+            shell.Children.Add(livePanel);
+            pill.Child = shell;
             Content = pill;
 
             frame.Tick += delegate { Animate(); };
@@ -228,8 +239,7 @@ namespace Yappity
             dots.Visibility = Visibility.Collapsed;
             note.Visibility = Visibility.Collapsed;
             note.Text = "";
-            live.Visibility = Visibility.Collapsed;
-            live.Text = "";
+            ClearLivePanel();
             label.Text = "Yap away  0:00";
             Present(0);
         }
@@ -241,25 +251,83 @@ namespace Yappity
             note.Visibility = s.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
+        void ClearLivePanel()
+        {
+            hasLiveWords = false;
+            showingHint = false;
+            liveCommitted.Text = "";
+            liveTentative.Text = "";
+            livePanel.Visibility = Visibility.Collapsed;
+        }
+
+        static string SingleLine(string text)
+        {
+            return (text ?? "").Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Trim();
+        }
+
         public void ShowLiveText(string text)
         {
+            ShowLiveText(text, "");
+        }
+
+        public void ShowLiveText(string committed, string tentative)
+        {
             if (mode != Mode.Listening && mode != Mode.Working) return;
-            string s = (text ?? "").Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Trim();
-            if (s.Length == 0)
+            string c = SingleLine(committed);
+            string t = SingleLine(tentative);
+            if (c.Length == 0 && t.Length == 0)
             {
-                live.Visibility = Visibility.Collapsed;
-                live.Text = "";
+                if (!showingHint) ClearLivePanel();
                 return;
             }
-            if (s.Length > 105)
+            showingHint = false;
+            hasLiveWords = true;
+
+            const int maxChars = 165;
+            string sep = (c.Length > 0 && t.Length > 0) ? " " : "";
+            int total = c.Length + sep.Length + t.Length;
+            if (total > maxChars)
             {
-                s = s.Substring(s.Length - 102);
-                int sp = s.IndexOf(' ');
-                if (sp > 0 && sp < 16) s = s.Substring(sp + 1);
-                s = "..." + s;
+                string combined = c + sep + t;
+                int keep = maxChars - 3;
+                int start = combined.Length - keep;
+                int sp = combined.IndexOf(' ', start);
+                if (sp > start && sp - start < 16) start = sp + 1;
+                string clipped = "..." + combined.Substring(start);
+                if (c.Length > start)
+                {
+                    c = "..." + c.Substring(start);
+                    t = t.Length > 0 ? " " + t : "";
+                }
+                else
+                {
+                    c = "";
+                    t = clipped;
+                }
             }
-            live.Text = s;
-            live.Visibility = Visibility.Visible;
+            else if (sep.Length > 0)
+            {
+                t = " " + t;
+            }
+            liveCommitted.Text = c;
+            liveTentative.Text = t;
+            livePanel.Visibility = Visibility.Visible;
+        }
+
+        public void ShowLiveHint(string text)
+        {
+            if (mode != Mode.Listening && mode != Mode.Working) return;
+            if (hasLiveWords) return;
+            string s = SingleLine(text);
+            if (s.Length == 0)
+            {
+                if (showingHint) ClearLivePanel();
+                return;
+            }
+            showingHint = true;
+            liveCommitted.Text = "";
+            liveTentative.Text = s;
+            livePanel.Visibility = Visibility.Visible;
         }
 
         public void ShowWorking(string text)
@@ -273,8 +341,8 @@ namespace Yappity
             dots.Visibility = Visibility.Visible;
             note.Visibility = Visibility.Collapsed;
             note.Text = "";
-            // Keep live words visible while Groq or Moonshine finishes.
-            live.Visibility = live.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            // Keep actual live words visible while finalizing, but drop transient hints.
+            if (!hasLiveWords) ClearLivePanel();
             label.Text = text;
             if (!wasWorking) Present(0);
         }
@@ -286,8 +354,7 @@ namespace Yappity
             dots.Visibility = Visibility.Collapsed;
             note.Visibility = Visibility.Collapsed;
             note.Text = "";
-            live.Visibility = Visibility.Collapsed;
-            live.Text = "";
+            ClearLivePanel();
             label.Text = text;
             if (color == Green) Loop("done", 150);
             else SetPose(color == Amber ? "oops" : "sleepy");
@@ -492,7 +559,7 @@ namespace Yappity
             double sx, sy;
             Dpi(out sx, out sy);
             double left = screen.Left / sx, top = screen.Top / sy, width = screen.Width / sx, height = screen.Height / sy;
-            live.MaxWidth = Math.Min(360, Math.Max(180, width - 160));
+            live.MaxWidth = Math.Min(420, Math.Max(220, width - 140));
             double w = ActualWidth, h = ActualHeight;
 
             string rawSpot;

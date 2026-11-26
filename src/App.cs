@@ -44,20 +44,11 @@ namespace Yappity
         sealed class LiveState
         {
             public readonly int Session;
-            public readonly IntPtr Target;
             public readonly string TargetExe;
-            public readonly bool TypingMode;
-            public bool TypingStopped;
-            public string Typed = "";
-            public string Pending;
-            public bool Busy;
-            public Task DrainTask = Task.CompletedTask;
-            public LiveState(int session, IntPtr target, string targetExe, bool typingMode)
+            public LiveState(int session, string targetExe)
             {
                 Session = session;
-                Target = target;
                 TargetExe = targetExe;
-                TypingMode = typingMode;
             }
         }
 
@@ -81,6 +72,7 @@ namespace Yappity
         {
             uiDispatcher = Dispatcher.CurrentDispatcher;
             Settings = Store.LoadSettings();
+            LocalStt.CleanupUnusedRuntimeOnStartup();
             History = Store.LoadHistory();
             Words = WordBook.Load(Settings);
 
@@ -652,18 +644,22 @@ namespace Yappity
             if (carriedPcm != null) { carriedPcm.Dispose(); carriedPcm = null; }
 
             startedAt = DateTime.UtcNow;
-            bool canLiveType = TestYapCompleted == null && hasLocal && Settings.LiveWords == "type" && Settings.Output != "history" && Paster.CanLiveType(target);
-            var ls = new LiveState(mySession, target, targetExe, canLiveType);
+            var ls = new LiveState(mySession, targetExe);
             live = ls;
-            if (hasLocal)
+            bool liveEnabled = !string.Equals(Settings.LiveWords, "off", StringComparison.OrdinalIgnoreCase);
+            bool needStream = hasLocal && (liveEnabled || Settings.LocalOnly || !hasKey);
+            if (needStream)
             {
                 liveStream = LocalStt.StartSession(Settings.LocalModel,
-                    delegate(string text) { OnLivePartial(ls, text); },
+                    delegate(string committed, string tentative) { OnLivePartial(ls, committed, tentative); },
+                    delegate(string status) { OnLiveStatus(ls, status); },
                     delegate(string err) { OnLiveError(ls, err); });
             }
             else
             {
                 liveStream = null;
+                if (liveEnabled && !hasLocal)
+                    overlay.ShowLiveHint("No local model installed. Install Tiny in Settings for live words.");
             }
             maxTimer.Start();
             if (idx > 0) overlay.ShowNote("Using " + MicDisplayName(names[idx]));
@@ -671,49 +667,33 @@ namespace Yappity
 
         void OnLiveError(LiveState ls, string err)
         {
-            uiDispatcher.BeginInvoke((Action)delegate
+            var ignored = uiDispatcher.BeginInvoke((Action)delegate
             {
                 if (ls.Session != session || !recorder.IsRecording) return;
                 bool hasKey = !string.IsNullOrEmpty(Settings.ApiKey);
                 if (!Settings.LocalOnly && hasKey)
-                    overlay.ShowLiveText("Live preview failed (" + err + "); Groq will transcribe when you finish.");
+                    overlay.ShowLiveHint("Live preview failed (" + err + "); Groq will transcribe when you finish.");
                 else
-                    overlay.ShowLiveText(err);
+                    overlay.ShowLiveHint(err);
             });
         }
 
-        void OnLivePartial(LiveState ls, string text)
+        void OnLiveStatus(LiveState ls, string status)
         {
-            uiDispatcher.BeginInvoke((Action)delegate
+            var ignored = uiDispatcher.BeginInvoke((Action)delegate
             {
                 if (ls.Session != session || !recorder.IsRecording) return;
-                overlay.ShowLiveText(text);
-                if (!ls.TypingMode || ls.TypingStopped) return;
-                ls.Pending = text;
-                if (!ls.Busy) ls.DrainTask = DrainLiveTyping(ls);
+                overlay.ShowLiveHint(status);
             });
         }
 
-        async Task DrainLiveTyping(LiveState ls)
+        void OnLivePartial(LiveState ls, string committed, string tentative)
         {
-            ls.Busy = true;
-            try
+            var ignored = uiDispatcher.BeginInvoke((Action)delegate
             {
-                while (ls.Pending != null && ls.Session == session && recorder.IsRecording && !ls.TypingStopped)
-                {
-                    string next = ls.Pending;
-                    ls.Pending = null;
-                    var outcome = await Paster.LiveUpdate(ls.Target, ls.Typed, next);
-                    ls.Typed = outcome.Text;
-                    if (outcome.Aborted)
-                    {
-                        ls.TypingStopped = true;
-                        ls.Pending = null;
-                        break;
-                    }
-                }
-            }
-            finally { ls.Busy = false; }
+                if (ls.Session != session || !recorder.IsRecording) return;
+                overlay.ShowLiveText(committed, tentative);
+            });
         }
 
         async Task AbortOrSalvageRecording(byte[] extraPcm, string failureMsg, System.Windows.Media.Color bubbleColor)
@@ -747,21 +727,13 @@ namespace Yappity
             liveStream = null;
             var ls = live;
             live = null;
-            if (ls != null)
-            {
-                ls.TypingStopped = true;
-                ls.Pending = null;
-                try { await ls.DrainTask; } catch (Exception) { }
-            }
-            IntPtr targetWnd = ls != null ? ls.Target : IntPtr.Zero;
             string targetExe = ls != null ? ls.TargetExe : "";
-            string typedSoFar = ls != null ? ls.Typed : "";
             double seconds = totalPcm.Length / (double)Recorder.BytesPerSecond;
 
             if (seconds >= MinSeconds && Recorder.Peak(totalPcm) >= SilencePeak)
             {
                 if (Settings.Sounds) Sounds.PlayStop();
-                await Process(Recorder.ToWav(totalPcm), seconds, null, TestYapCompleted == null, st, typedSoFar, targetWnd, targetExe);
+                await Process(Recorder.ToWav(totalPcm), seconds, null, TestYapCompleted == null, st, targetExe);
                 return;
             }
 
@@ -769,7 +741,6 @@ namespace Yappity
             {
                 try { await st.FinishAsync(true); } catch (Exception) { }
             }
-            if (typedSoFar.Length > 0) await Paster.ClearLive(targetWnd, typedSoFar.Length);
             SetTray(busy > 0 ? workingIcon : idleIcon);
             overlay.ShowMessage(failureMsg, bubbleColor, 4000);
             if (TestYapCompleted != null) TestYapCompleted(null, failureMsg);
@@ -794,15 +765,8 @@ namespace Yappity
 
             var st = liveStream;
             liveStream = null;
-            var ls = live;
             live = null;
             if (st != null) { var ignored = st.FinishAsync(true); }
-            if (ls != null)
-            {
-                ls.TypingStopped = true;
-                ls.Pending = null;
-                var _ = ClearLiveAfterDrain(ls);
-            }
 
             if (switchWait != null && !switchWait.IsCompleted)
             {
@@ -815,12 +779,6 @@ namespace Yappity
                 micSwitching = false;
                 micNames = null;
             }
-        }
-
-        static async Task ClearLiveAfterDrain(LiveState ls)
-        {
-            try { await ls.DrainTask; } catch (Exception) { }
-            if (ls.Typed.Length > 0) await Paster.ClearLive(ls.Target, ls.Typed.Length);
         }
 
         async void Finish()
@@ -869,20 +827,12 @@ namespace Yappity
             liveStream = null;
             var ls = live;
             live = null;
-            if (ls != null)
-            {
-                ls.Pending = null;
-                try { await ls.DrainTask; } catch (Exception) { }
-            }
-            IntPtr targetWnd = ls != null ? ls.Target : IntPtr.Zero;
             string targetExe = ls != null ? ls.TargetExe : "";
-            string typedSoFar = ls != null ? ls.Typed : "";
             double seconds = pcm.Length / (double)Recorder.BytesPerSecond;
 
             if (seconds < MinSeconds + 0.18)
             {
                 if (st != null) await st.FinishAsync(true);
-                if (typedSoFar.Length > 0) await Paster.ClearLive(targetWnd, typedSoFar.Length);
                 overlay.HideNow();
                 SetTray(busy > 0 ? workingIcon : idleIcon);
                 if (TestYapState != null) TestYapState("silence");
@@ -891,21 +841,20 @@ namespace Yappity
             if (Recorder.Peak(pcm) < SilencePeak)
             {
                 if (st != null) await st.FinishAsync(true);
-                if (typedSoFar.Length > 0) await Paster.ClearLive(targetWnd, typedSoFar.Length);
                 overlay.ShowMessage("Didn't hear anything. Is your mic on?", Bubble.Grey, 2200);
                 SetTray(busy > 0 ? workingIcon : idleIcon);
                 if (TestYapState != null) TestYapState("silence");
                 return;
             }
 
-            await Process(Recorder.ToWav(pcm), seconds, null, TestYapCompleted == null, st, typedSoFar, targetWnd, targetExe);
+            await Process(Recorder.ToWav(pcm), seconds, null, TestYapCompleted == null, st, targetExe);
         }
 
         // Runs transcription (Groq or local Moonshine fallback) and cleanup.
         // `existing` is set when retrying an entry from History.
         // The recording is saved to disk first, so it survives even if Groq fails.
         async Task Process(byte[] wav, double seconds, HistoryEntry existing, bool pasteIntoActiveWindow,
-            LocalStt.StreamSession liveSession, string liveTypedSoFar, IntPtr liveTargetWnd, string targetExe)
+            LocalStt.StreamSession liveSession, string targetExe)
         {
             busy++;
             SetTray(workingIcon);
@@ -964,7 +913,6 @@ namespace Yappity
                 {
                     if (liveSession != null && !string.IsNullOrEmpty(liveSession.Error))
                         throw new InvalidOperationException(liveSession.Error);
-                    if (liveTypedSoFar.Length > 0) await Paster.ClearLive(liveTargetWnd, liveTypedSoFar.Length);
                     if (existing == null && !usedLocalFinal) DeleteFile(audio);
                     overlay.ShowMessage("Didn't catch any words there.", Bubble.Grey, 2000);
                     if (TestYapState != null) TestYapState("silence");
@@ -1016,10 +964,7 @@ namespace Yappity
                     return;
                 }
 
-                bool focusMoved = false;
-                OutputResult result = liveTypedSoFar.Length > 0
-                    ? await Paster.ReplaceLive(liveTargetWnd, liveTypedSoFar.Length, text, Settings.Output, delegate(bool lost) { focusMoved = lost; })
-                    : await Paster.Deliver(text, Settings.Output);
+                OutputResult result = await Paster.Deliver(text, Settings.Output);
 
                 if (Settings.KeepAudioDays <= 0 && (result == OutputResult.Typed || result == OutputResult.Pasted || result == OutputResult.SavedOnly))
                 {
@@ -1027,9 +972,7 @@ namespace Yappity
                     Store.SaveHistory(History);
                 }
 
-                if (focusMoved)
-                    overlay.ShowMessage("Focus moved. Clean text is in History.", Bubble.Amber, 3200);
-                else if (result == OutputResult.Typed || result == OutputResult.Pasted)
+                if (result == OutputResult.Typed || result == OutputResult.Pasted)
                     overlay.ShowMessage("Done", Bubble.Green, 1100);
                 else if (result == OutputResult.SavedOnly)
                     overlay.ShowMessage("Saved to History", Bubble.Green, 1400);
@@ -1231,7 +1174,7 @@ namespace Yappity
                     return;
                 }
                 overlay.ShowWorking("Writing it down");
-                await Process(wav, entry.Seconds, entry, false, null, "", IntPtr.Zero, "");
+                await Process(wav, entry.Seconds, entry, false, null, "");
             }
             finally { retrying.Remove(entry.Id); }
         }

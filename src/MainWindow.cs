@@ -687,15 +687,18 @@ namespace Yappity
         readonly PillButton resetSpot = new PillButton("Reset spot", false);
         readonly StackPanel micList = new StackPanel();
         readonly Picker addMic = new Picker();
-        readonly Picker localModel = new Picker(), liveWords = new Picker();
-        readonly PillButton localAction = new PillButton("Download", false);
+        readonly Toggle liveWords = new Toggle();
         readonly Toggle localOnly = new Toggle();
+        readonly Border noModelAlert = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 11, 14, 11), Margin = new Thickness(0, 0, 0, 10), Visibility = Visibility.Collapsed };
+        readonly PillButton installTinyAlert = new PillButton("Install Tiny", true);
+        readonly ModelRow tinyRow = new ModelRow("tiny", "Tiny", true);
+        readonly ModelRow smallRow = new ModelRow("small", "Small", false);
+        readonly TextBlock localStatus = K.Wrap("", 12.5, K.Muted);
         readonly StackPanel cleanupRow = new StackPanel();
         readonly Picker appPicker = new Picker(), appStylePicker = new Picker();
         readonly PillButton addAppStyle = new PillButton("Add", true);
         readonly StackPanel appStyleRows = new StackPanel();
         readonly TextBlock emptyAppStyles = K.Wrap("No app rules yet.", 12.5, K.Muted);
-        readonly TextBlock localHint = K.Wrap("", 12.5, K.Muted), liveWordsHint = K.Wrap("", 12.5, K.Muted), localStatus = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock styleHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock keepHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock modeHint = K.Wrap("", 12.5, K.Muted), outputHint = K.Wrap("", 12.5, K.Muted), bubbleHint = K.Wrap("", 12.5, K.Muted);
@@ -718,6 +721,7 @@ namespace Yappity
         readonly Toggle sounds = new Toggle();
         readonly DispatcherTimer saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         CancellationTokenSource localCts;
+        string downloadingId;
         int shortcutVk, shortcutMods;
         bool capturing, loading;
 
@@ -739,8 +743,6 @@ namespace Yappity
             style.SetChoices(Options.Styles);
             appStylePicker.SetChoices(Options.Styles);
             appStylePicker.Value = "clean";
-            localModel.SetChoices(LocalStt.Models);
-            liveWords.SetChoices(LocalStt.LiveModes);
 
             // Welcome banner when there's no key yet.
             welcomeCard = Welcome();
@@ -874,17 +876,33 @@ namespace Yappity
 
             // Live & offline (Moonshine)
             page.Children.Add(Heading("Live & offline (Moonshine)"));
+            noModelAlert.Background = K.B(K.AccentSoft);
+            noModelAlert.BorderBrush = K.B(K.Alpha(K.Accent, 90));
+            noModelAlert.BorderThickness = new Thickness(1);
+            var alertGrid = new Grid();
+            alertGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            alertGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var alertText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            alertText.Children.Add(K.T("No local model installed yet", 13.5, K.Text, FontWeights.SemiBold));
+            var alertSub = K.Wrap("Live words needs Moonshine installed on your PC. Tiny takes one click and works offline too.", 12.5, K.Muted);
+            alertSub.Margin = new Thickness(0, 2, 0, 0);
+            alertText.Children.Add(alertSub);
+            alertGrid.Children.Add(alertText);
+            installTinyAlert.Margin = new Thickness(14, 0, 0, 0);
+            installTinyAlert.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(installTinyAlert, 1);
+            alertGrid.Children.Add(installTinyAlert);
+            noModelAlert.Child = alertGrid;
+            page.Children.Add(noModelAlert);
+
             var gLocal = new Group();
-            var localRight = new StackPanel { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Right };
-            localAction.Margin = new Thickness(0, 6, 0, 0);
-            localAction.HorizontalAlignment = HorizontalAlignment.Right;
-            localRight.Children.Add(localModel);
-            localRight.Children.Add(localAction);
-            gLocal.Add(Group.Row("Local model", localHint, localRight));
-            gLocal.Add(Group.Row("Live words", liveWordsHint, liveWords));
-            gLocal.Add(Group.Row("Local only", K.Wrap("Keep everything on this PC and never send audio to Groq. English only; Taglish works best with Groq.", 12.5, K.Muted), localOnly));
+            gLocal.Add(tinyRow.Root);
+            gLocal.Add(smallRow.Root);
+            gLocal.Add(Group.Row("Live words", K.Wrap("Shows words live in a panel below the bubble while you talk, then delivers the clean final text once you stop. English only.", 12.5, K.Muted), liveWords));
+            gLocal.Add(Group.Row("Local only", K.Wrap("Keep everything on this PC and never send audio to Groq. Requires an installed model above. English only.", 12.5, K.Muted), localOnly));
             page.Children.Add(gLocal);
             localStatus.Margin = new Thickness(6, 6, 6, 0);
+            localStatus.Visibility = Visibility.Collapsed;
             page.Children.Add(localStatus);
 
             // Dictionary
@@ -975,7 +993,7 @@ namespace Yappity
             saveTimer.Tick += delegate { saveTimer.Stop(); Save(); };
             key.TextChanged += delegate { Changed(); };
             fixes.TextChanged += delegate { Changed(); };
-            foreach (var p in new[] { mode, output, speech, cleanup, language, keep, style, liveWords })
+            foreach (var p in new[] { mode, output, speech, cleanup, language, keep, style })
                 p.Changed += delegate { Hints(); RefreshCleanupVisibility(); Changed(); };
             bubble.Changed += delegate
             {
@@ -1002,49 +1020,30 @@ namespace Yappity
                 }
                 RefreshAddMicChoices();
             };
-            localModel.Changed += delegate
+            WireModelRow(tinyRow);
+            WireModelRow(smallRow);
+            installTinyAlert.Click += delegate { StartLocalDownload("tiny"); };
+            liveWords.Changed += delegate
             {
-                Hints();
+                if (liveWords.IsOn && string.IsNullOrEmpty(app.Settings.LocalModel))
+                {
+                    if (LocalStt.IsDownloaded("tiny")) app.Settings.LocalModel = "tiny";
+                    else if (LocalStt.IsDownloaded("small")) app.Settings.LocalModel = "small";
+                }
+                RefreshLocalUi();
                 Changed();
-                if (localCts != null) { localCts.Cancel(); localCts = null; }
-                string id = localModel.Value;
-                if (string.IsNullOrEmpty(id))
-                {
-                    LocalStt.Unload();
-                    Native.TrimMemory();
-                    RefreshLocalUi();
-                }
-                else if (!LocalStt.IsDownloaded(id))
-                {
-                    StartLocalDownload(id);
-                }
-                else
-                {
-                    RefreshLocalUi();
-                }
             };
-            localAction.Click += delegate
+            localOnly.Changed += delegate
             {
-                if (localCts != null)
+                if (localOnly.IsOn && string.IsNullOrEmpty(app.Settings.LocalModel))
                 {
-                    localCts.Cancel();
-                    return;
+                    if (LocalStt.IsDownloaded("tiny")) app.Settings.LocalModel = "tiny";
+                    else if (LocalStt.IsDownloaded("small")) app.Settings.LocalModel = "small";
                 }
-                string id = localModel.Value;
-                if (!LocalStt.IsSupported(id)) return;
-                if (LocalStt.IsDownloaded(id))
-                {
-                    LocalStt.DeleteModel(id);
-                    RefreshLocalUi();
-                    localStatus.Text = LocalStt.DisplayName(id) + " was removed from your PC.";
-                    localStatus.Foreground = K.B(K.Muted);
-                }
-                else
-                {
-                    StartLocalDownload(id);
-                }
+                RefreshLocalUi();
+                RefreshCleanupVisibility();
+                Changed();
             };
-            localOnly.Changed += delegate { RefreshCleanupVisibility(); Changed(); };
             theme.Changed += delegate
             {
                 saveTimer.Stop();
@@ -1219,8 +1218,6 @@ namespace Yappity
             themeHint.Text = theme.Selected.About;
             keepHint.Text = keep.Selected.About;
             styleHint.Text = style.Selected.About;
-            localHint.Text = localModel.Selected.About;
-            liveWordsHint.Text = liveWords.Selected.About;
         }
 
         bool HasNonRawAppStyle()
@@ -1269,8 +1266,7 @@ namespace Yappity
             theme.Value = s.Theme;
             keep.Value = s.KeepAudioDays.ToString();
             style.Value = s.Style;
-            localModel.Value = s.LocalModel;
-            liveWords.Value = s.LiveWords;
+            liveWords.IsOn = !string.Equals(s.LiveWords, "off", StringComparison.OrdinalIgnoreCase);
             localOnly.IsOn = s.LocalOnly;
             sounds.IsOn = s.Sounds;
             RefreshCleanupVisibility();
@@ -1314,8 +1310,7 @@ namespace Yappity
             int days;
             if (int.TryParse(keep.Value, out days)) s.KeepAudioDays = days;
             s.Style = style.Value;
-            s.LocalModel = localModel.Value;
-            s.LiveWords = liveWords.Value;
+            s.LiveWords = liveWords.IsOn ? "bubble" : "off";
             s.LocalOnly = localOnly.IsOn;
             s.Sounds = sounds.IsOn;
             app.ApplySettings();
@@ -1450,42 +1445,215 @@ namespace Yappity
             if (saveTimer.IsEnabled) { saveTimer.Stop(); Save(); }
         }
 
+        sealed class ModelRow
+        {
+            public readonly string Id;
+            public readonly Grid Root = new Grid { Margin = new Thickness(16, 12, 14, 12) };
+            public readonly TextBlock Title;
+            public readonly Border RecBadge, StateBadge;
+            public readonly TextBlock StateBadgeText;
+            public readonly TextBlock Info = K.Wrap("", 12.5, K.Muted);
+            public readonly StackPanel ProgressBox = new StackPanel { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
+            public readonly ColumnDefinition FillCol = new ColumnDefinition { Width = new GridLength(0, GridUnitType.Star) };
+            public readonly ColumnDefinition RestCol = new ColumnDefinition { Width = new GridLength(100, GridUnitType.Star) };
+            public readonly Border FillBar = new Border { CornerRadius = new CornerRadius(3), Background = K.B(K.Accent) };
+            public readonly TextBlock ProgressText = K.Wrap("", 12, K.Muted);
+            public readonly PillButton PrimaryBtn = new PillButton("Install", false);
+            public readonly PillButton RemoveBtn = new PillButton("Remove", false);
+
+            public ModelRow(string id, string title, bool recommended)
+            {
+                Id = id;
+                Root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                Root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                Title = K.T(title, 14, K.Text, FontWeights.Medium);
+                titleRow.Children.Add(Title);
+
+                RecBadge = new Border { Background = K.B(K.AccentSoft), CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 2, 7, 2), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                RecBadge.Child = K.T("Recommended", 11, K.Accent, FontWeights.SemiBold);
+                RecBadge.Visibility = recommended ? Visibility.Visible : Visibility.Collapsed;
+                titleRow.Children.Add(RecBadge);
+
+                StateBadgeText = K.T("Installed", 11, K.Success, FontWeights.SemiBold);
+                StateBadge = new Border { Background = K.B(K.Alpha(K.Success, 36)), CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 2, 7, 2), Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+                StateBadge.Child = StateBadgeText;
+                titleRow.Children.Add(StateBadge);
+                left.Children.Add(titleRow);
+
+                Info.Margin = new Thickness(0, 3, 0, 0);
+                left.Children.Add(Info);
+
+                var track = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = K.B(K.Track), ClipToBounds = true };
+                var barGrid = new Grid();
+                barGrid.ColumnDefinitions.Add(FillCol);
+                barGrid.ColumnDefinitions.Add(RestCol);
+                barGrid.Children.Add(FillBar);
+                track.Child = barGrid;
+                ProgressBox.Children.Add(track);
+                ProgressText.Margin = new Thickness(0, 5, 0, 0);
+                ProgressBox.Children.Add(ProgressText);
+                left.Children.Add(ProgressBox);
+
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+                RemoveBtn.Margin = new Thickness(8, 0, 0, 0);
+                actions.Children.Add(PrimaryBtn);
+                actions.Children.Add(RemoveBtn);
+                Grid.SetColumn(actions, 1);
+
+                Root.Children.Add(left);
+                Root.Children.Add(actions);
+            }
+
+            public void SetProgress(int pct, string msg, Color color)
+            {
+                int clamped = Math.Max(0, Math.Min(100, pct));
+                FillCol.Width = new GridLength(clamped, GridUnitType.Star);
+                RestCol.Width = new GridLength(100 - clamped, GridUnitType.Star);
+                ProgressText.Text = msg ?? "";
+                ProgressText.Foreground = K.B(color);
+                ProgressBox.Visibility = string.IsNullOrEmpty(msg) && pct == 0 ? Visibility.Collapsed : Visibility.Visible;
+            }
+        }
+
+        ModelRow RowFor(string id)
+        {
+            if (id == "tiny") return tinyRow;
+            if (id == "small") return smallRow;
+            return null;
+        }
+
+        void WireModelRow(ModelRow row)
+        {
+            row.PrimaryBtn.Click += delegate
+            {
+                if (downloadingId == row.Id && localCts != null)
+                {
+                    localCts.Cancel();
+                    return;
+                }
+                if (LocalStt.IsDownloaded(row.Id))
+                {
+                    if (app.Settings.LocalModel == row.Id)
+                    {
+                        app.Settings.LocalModel = "";
+                        if (app.Settings.LocalOnly)
+                        {
+                            app.Settings.LocalOnly = false;
+                            localOnly.IsOn = false;
+                        }
+                        LocalStt.Unload();
+                        Native.TrimMemory();
+                    }
+                    else
+                    {
+                        app.Settings.LocalModel = row.Id;
+                    }
+                    app.ApplySettings();
+                    RefreshCleanupVisibility();
+                    RefreshLocalUi();
+                }
+                else
+                {
+                    StartLocalDownload(row.Id);
+                }
+            };
+            row.RemoveBtn.Click += delegate
+            {
+                if (!LocalStt.IsDownloaded(row.Id)) return;
+                long freed = LocalStt.DeleteModel(row.Id);
+                if (app.Settings.LocalModel == row.Id)
+                {
+                    string other = row.Id == "tiny" ? "small" : "tiny";
+                    app.Settings.LocalModel = LocalStt.IsDownloaded(other) ? other : "";
+                    if (app.Settings.LocalModel.Length == 0 && app.Settings.LocalOnly)
+                    {
+                        app.Settings.LocalOnly = false;
+                        localOnly.IsOn = false;
+                    }
+                }
+                app.ApplySettings();
+                Native.TrimMemory();
+                RefreshCleanupVisibility();
+                RefreshLocalUi();
+                SetLocalStatus(LocalStt.DisplayName(row.Id) + " removed" + (freed > 0 ? " (freed " + LocalStt.FormatSize(freed) + ")." : "."), K.Muted);
+            };
+        }
+
+        void SetLocalStatus(string msg, Color color)
+        {
+            localStatus.Text = msg ?? "";
+            localStatus.Foreground = K.B(color);
+            localStatus.Visibility = string.IsNullOrEmpty(msg) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         public void CancelLocalDownload()
         {
             if (localCts != null) { localCts.Cancel(); localCts = null; }
+            downloadingId = null;
         }
 
         void RefreshLocalUi()
         {
-            string id = localModel.Value;
-            bool downloading = localCts != null;
-            bool supported = LocalStt.IsSupported(id);
-            bool ready = supported && LocalStt.IsDownloaded(id);
-            liveWords.IsEnabled = supported;
-            liveWords.Opacity = supported ? 1 : 0.5;
-            if (downloading)
+            bool anyInstalled = LocalStt.IsDownloaded("tiny") || LocalStt.IsDownloaded("small");
+            bool busy = localCts != null;
+            bool warnMissing = (liveWords.IsOn || localOnly.IsOn) && !anyInstalled && !busy;
+            noModelAlert.Visibility = warnMissing ? Visibility.Visible : Visibility.Collapsed;
+            installTinyAlert.Text = "Install Tiny (" + LocalStt.FormatSize(LocalStt.DownloadBytes("tiny")) + ")";
+
+            RefreshModelRow(tinyRow, anyInstalled);
+            RefreshModelRow(smallRow, anyInstalled);
+        }
+
+        void RefreshModelRow(ModelRow row, bool anyInstalled)
+        {
+            bool downloading = downloadingId == row.Id && localCts != null;
+            bool otherDownloading = localCts != null && downloadingId != row.Id;
+            bool ready = LocalStt.IsDownloaded(row.Id);
+            bool active = ready && app.Settings.LocalModel == row.Id;
+            string ram = row.Id == "tiny" ? "~120 MB RAM" : "~400 MB RAM";
+            string lead = row.Id == "tiny" ? "Fast English live words & offline backup" : "More accurate English live words & offline backup";
+
+            if (ready)
             {
-                localAction.Text = "Cancel";
-                localAction.Visibility = Visibility.Visible;
-            }
-            else if (!supported)
-            {
-                localAction.Visibility = Visibility.Collapsed;
-                localStatus.Text = "";
-            }
-            else if (ready)
-            {
-                localAction.Text = "Remove";
-                localAction.Visibility = Visibility.Visible;
-                localStatus.Text = LocalStt.DisplayName(id) + " is downloaded and ready in %APPDATA%\\Yappity\\models.";
-                localStatus.Foreground = K.B(K.Success);
+                string disk = LocalStt.FormatSize(LocalStt.InstalledBytes(row.Id));
+                row.Info.Text = lead + " \u00B7 " + disk + " on disk \u00B7 " + ram;
+                row.StateBadgeText.Text = active ? "Active" : "Installed";
+                row.StateBadge.Visibility = Visibility.Visible;
             }
             else
             {
-                localAction.Text = "Download";
-                localAction.Visibility = Visibility.Visible;
-                localStatus.Text = LocalStt.DisplayName(id) + " isn't downloaded yet. Click Download to get it.";
-                localStatus.Foreground = K.B(K.Muted);
+                string dl = LocalStt.FormatSize(LocalStt.DownloadBytes(row.Id));
+                row.Info.Text = lead + " \u00B7 " + dl + " download \u00B7 " + ram;
+                row.StateBadge.Visibility = Visibility.Collapsed;
+            }
+
+            if (!downloading) row.SetProgress(0, null, K.Muted);
+
+            if (downloading)
+            {
+                row.PrimaryBtn.Primary = false;
+                row.PrimaryBtn.Text = "Cancel";
+                row.PrimaryBtn.IsEnabled = true;
+                row.RemoveBtn.Visibility = Visibility.Collapsed;
+            }
+            else if (ready)
+            {
+                row.PrimaryBtn.Primary = false;
+                row.PrimaryBtn.Text = active ? "Turn off" : "Use";
+                row.PrimaryBtn.IsEnabled = !otherDownloading;
+                row.RemoveBtn.Text = "Remove";
+                row.RemoveBtn.IsEnabled = !otherDownloading;
+                row.RemoveBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                row.PrimaryBtn.Primary = row.Id == "tiny" && !anyInstalled;
+                row.PrimaryBtn.Text = "Install";
+                row.PrimaryBtn.IsEnabled = !otherDownloading;
+                row.RemoveBtn.Visibility = Visibility.Collapsed;
             }
         }
 
@@ -1494,29 +1662,41 @@ namespace Yappity
             if (localCts != null) { localCts.Cancel(); }
             var cts = new CancellationTokenSource();
             localCts = cts;
+            downloadingId = id;
+            SetLocalStatus("", K.Muted);
+            var row = RowFor(id);
             RefreshLocalUi();
-            localStatus.Text = "Starting download...";
-            localStatus.Foreground = K.B(K.Muted);
+            if (row != null) row.SetProgress(2, "Starting download...", K.Muted);
             try
             {
-                await LocalStt.EnsureDownloaded(id, delegate(string msg)
+                await LocalStt.EnsureDownloaded(id, delegate(string msg, int pct)
                 {
                     Dispatcher.BeginInvoke((Action)delegate
                     {
-                        if (localCts == cts) { localStatus.Text = msg; localStatus.Foreground = K.B(K.Muted); }
+                        if (localCts == cts && row != null) row.SetProgress(pct, msg, K.Muted);
                     });
                 }, cts.Token);
-                if (localCts == cts) localCts = null;
-                RefreshLocalUi();
+                if (localCts == cts)
+                {
+                    localCts = null;
+                    downloadingId = null;
+                    app.Settings.LocalModel = id;
+                    app.ApplySettings();
+                    if (row != null) row.SetProgress(0, null, K.Muted);
+                    RefreshLocalUi();
+                    RefreshCleanupVisibility();
+                    SetLocalStatus(LocalStt.DisplayName(id) + " is installed and active.", K.Success);
+                }
             }
             catch (OperationCanceledException)
             {
                 if (localCts == cts)
                 {
                     localCts = null;
+                    downloadingId = null;
+                    if (row != null) row.SetProgress(0, null, K.Muted);
                     RefreshLocalUi();
-                    localStatus.Text = "Download cancelled.";
-                    localStatus.Foreground = K.B(K.Muted);
+                    SetLocalStatus(LocalStt.DisplayName(id) + " install cancelled.", K.Muted);
                 }
             }
             catch (Exception e)
@@ -1524,9 +1704,9 @@ namespace Yappity
                 if (localCts == cts)
                 {
                     localCts = null;
+                    downloadingId = null;
                     RefreshLocalUi();
-                    localStatus.Text = "Couldn't download: " + e.Message;
-                    localStatus.Foreground = K.B(K.Danger);
+                    if (row != null) row.SetProgress(0, "Couldn't install: " + e.Message, K.Danger);
                 }
             }
         }
