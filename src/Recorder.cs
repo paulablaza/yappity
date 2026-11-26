@@ -46,6 +46,7 @@ namespace Yappity
         int next;
         MemoryStream pcm;
         readonly object gate = new object();
+        readonly object opGate = new object();
 
         // Called on a background thread with the loudness (0..1) of each 100 ms chunk.
         public Action<float> LevelChanged;
@@ -58,65 +59,68 @@ namespace Yappity
 
         public void Start(uint deviceId)
         {
-            if (IsRecording) return;
-
-            var fmt = new Native.WAVEFORMATEX();
-            fmt.wFormatTag = 1; // PCM
-            fmt.nChannels = 1;
-            fmt.nSamplesPerSec = SampleRate;
-            fmt.wBitsPerSample = 16;
-            fmt.nBlockAlign = 2;
-            fmt.nAvgBytesPerSec = BytesPerSecond;
-            fmt.cbSize = 0;
-
-            signal = new AutoResetEvent(false);
-            IntPtr h;
-            int r = Native.waveInOpen(out h, deviceId, ref fmt,
-                signal.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, Native.CALLBACK_EVENT);
-            if (r != 0)
+            lock (opGate)
             {
-                signal.Dispose();
-                signal = null;
-                throw new InvalidOperationException(
-                    "Could not open the microphone (error " + r + "). Check that a mic is plugged in and that " +
-                    "Windows Settings > Privacy > Microphone allows desktop apps.");
-            }
-            handle = h;
+                if (IsRecording) return;
 
-            headers = new IntPtr[BufferCount];
-            try
-            {
-                for (int i = 0; i < BufferCount; i++)
+                var fmt = new Native.WAVEFORMATEX();
+                fmt.wFormatTag = 1; // PCM
+                fmt.nChannels = 1;
+                fmt.nSamplesPerSec = SampleRate;
+                fmt.wBitsPerSample = 16;
+                fmt.nBlockAlign = 2;
+                fmt.nAvgBytesPerSec = BytesPerSecond;
+                fmt.cbSize = 0;
+
+                signal = new AutoResetEvent(false);
+                IntPtr h;
+                int r = Native.waveInOpen(out h, deviceId, ref fmt,
+                    signal.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, Native.CALLBACK_EVENT);
+                if (r != 0)
                 {
-                    var hdr = new Native.WAVEHDR();
-                    hdr.lpData = Marshal.AllocHGlobal(BufferBytes);
-                    hdr.dwBufferLength = BufferBytes;
-                    IntPtr p = Marshal.AllocHGlobal(HeaderSize);
-                    Marshal.StructureToPtr(hdr, p, false);
-                    headers[i] = p;
-                    int pr = Native.waveInPrepareHeader(handle, p, HeaderSize);
-                    if (pr != 0) throw new InvalidOperationException("Microphone setup failed (prepare error " + pr + ").");
-                    int ar = Native.waveInAddBuffer(handle, p, HeaderSize);
-                    if (ar != 0) throw new InvalidOperationException("Microphone setup failed (buffer error " + ar + ").");
+                    signal.Dispose();
+                    signal = null;
+                    throw new InvalidOperationException(
+                        "Could not open the microphone (error " + r + "). Check that a mic is plugged in and that " +
+                        "Windows Settings > Privacy > Microphone allows desktop apps.");
+                }
+                handle = h;
+
+                headers = new IntPtr[BufferCount];
+                try
+                {
+                    for (int i = 0; i < BufferCount; i++)
+                    {
+                        var hdr = new Native.WAVEHDR();
+                        hdr.lpData = Marshal.AllocHGlobal(BufferBytes);
+                        hdr.dwBufferLength = BufferBytes;
+                        IntPtr p = Marshal.AllocHGlobal(HeaderSize);
+                        Marshal.StructureToPtr(hdr, p, false);
+                        headers[i] = p;
+                        int pr = Native.waveInPrepareHeader(handle, p, HeaderSize);
+                        if (pr != 0) throw new InvalidOperationException("Microphone setup failed (prepare error " + pr + ").");
+                        int ar = Native.waveInAddBuffer(handle, p, HeaderSize);
+                        if (ar != 0) throw new InvalidOperationException("Microphone setup failed (buffer error " + ar + ").");
+                    }
+
+                    pcm = new MemoryStream();
+                    next = 0;
+                    running = true;
+                    int sr = Native.waveInStart(handle);
+                    if (sr != 0) throw new InvalidOperationException("Microphone failed to start (error " + sr + ").");
+                }
+                catch (Exception)
+                {
+                    running = false;
+                    FreeBuffersOnAbort();
+                    throw;
                 }
 
-                pcm = new MemoryStream();
-                next = 0;
-                running = true;
-                int sr = Native.waveInStart(handle);
-                if (sr != 0) throw new InvalidOperationException("Microphone failed to start (error " + sr + ").");
+                worker = new Thread(Loop);
+                worker.IsBackground = true;
+                worker.Name = "Yappity recorder";
+                worker.Start();
             }
-            catch (Exception)
-            {
-                running = false;
-                FreeBuffersOnAbort();
-                throw;
-            }
-
-            worker = new Thread(Loop);
-            worker.IsBackground = true;
-            worker.Name = "Yappity recorder";
-            worker.Start();
         }
 
         void FreeBuffersOnAbort()
@@ -202,40 +206,43 @@ namespace Yappity
         // Stops recording and returns everything captured as raw PCM.
         public byte[] Stop()
         {
-            if (!IsRecording) return new byte[0];
-
-            running = false;
-            signal.Set();
-            worker.Join();
-
-            Native.waveInStop(handle);
-            Native.waveInReset(handle); // marks every pending buffer as done
-            Harvest(false);
-
-            foreach (IntPtr p in headers)
+            lock (opGate)
             {
-                if (p == IntPtr.Zero) continue;
-                int u = Native.waveInUnprepareHeader(handle, p, HeaderSize);
-                if (u == 0)
-                {
-                    var hdr = (Native.WAVEHDR)Marshal.PtrToStructure(p, typeof(Native.WAVEHDR));
-                    Marshal.FreeHGlobal(hdr.lpData);
-                    Marshal.FreeHGlobal(p);
-                }
-                else
-                {
-                    Store.Log("waveInUnprepareHeader returned " + u);
-                }
-            }
-            Native.waveInClose(handle);
-            handle = IntPtr.Zero;
-            headers = null;
-            signal.Dispose();
-            signal = null;
+                if (!IsRecording) return new byte[0];
 
-            byte[] result = pcm.ToArray();
-            pcm = null;
-            return result;
+                running = false;
+                signal.Set();
+                worker.Join();
+
+                Native.waveInStop(handle);
+                Native.waveInReset(handle); // marks every pending buffer as done
+                Harvest(false);
+
+                foreach (IntPtr p in headers)
+                {
+                    if (p == IntPtr.Zero) continue;
+                    int u = Native.waveInUnprepareHeader(handle, p, HeaderSize);
+                    if (u == 0)
+                    {
+                        var hdr = (Native.WAVEHDR)Marshal.PtrToStructure(p, typeof(Native.WAVEHDR));
+                        Marshal.FreeHGlobal(hdr.lpData);
+                        Marshal.FreeHGlobal(p);
+                    }
+                    else
+                    {
+                        Store.Log("waveInUnprepareHeader returned " + u);
+                    }
+                }
+                Native.waveInClose(handle);
+                handle = IntPtr.Zero;
+                headers = null;
+                signal.Dispose();
+                signal = null;
+
+                byte[] result = pcm.ToArray();
+                pcm = null;
+                return result;
+            }
         }
 
         static float Loudness(byte[] data, int count)

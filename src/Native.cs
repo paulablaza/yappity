@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Yappity
 {
@@ -238,5 +241,87 @@ namespace Yappity
 
         [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
         public static extern int waveInGetDevCapsW(IntPtr uDeviceID, ref WAVEINCAPS pwic, uint cbwic);
+
+        // ---- Foreground app detection (Style per app) ----
+        public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+
+        public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd,
+            int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+        public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc,
+            WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+        [DllImport("user32.dll")]
+        static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        static extern bool EnumChildWindows(IntPtr hwndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+        static string GetProcessExe(uint pid)
+        {
+            if (pid == 0) return "";
+            IntPtr proc = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+            if (proc == IntPtr.Zero) return "";
+            try
+            {
+                var sb = new StringBuilder(520);
+                int len = sb.Capacity;
+                if (!QueryFullProcessImageName(proc, 0, sb, ref len)) return "";
+                return Path.GetFileName(sb.ToString()).ToLowerInvariant();
+            }
+            catch (Exception) { return ""; }
+            finally { CloseHandle(proc); }
+        }
+
+        public static string GetWindowExeName(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return "";
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            string exe = GetProcessExe(pid);
+            if (exe == "applicationframehost.exe")
+            {
+                string childExe = "";
+                EnumChildWindows(hwnd, delegate(IntPtr child, IntPtr l)
+                {
+                    uint cpid;
+                    GetWindowThreadProcessId(child, out cpid);
+                    if (cpid != 0 && cpid != pid)
+                    {
+                        string ce = GetProcessExe(cpid);
+                        if (ce.Length > 0 && ce != "applicationframehost.exe") { childExe = ce; return false; }
+                    }
+                    return true;
+                }, IntPtr.Zero);
+                if (childExe.Length > 0) return childExe;
+            }
+            return exe;
+        }
+
+        public static List<string> GetVisibleWindowExes()
+        {
+            var list = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            EnumWindows(delegate(IntPtr hwnd, IntPtr l)
+            {
+                if (!IsWindowVisible(hwnd)) return true;
+                string exe = GetWindowExeName(hwnd);
+                if (exe.Length > 0 && seen.Add(exe)) list.Add(exe);
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
     }
 }

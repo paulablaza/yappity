@@ -63,6 +63,7 @@ namespace Yappity
         bool dragging;
         int dragCursorX, dragCursorY;
         double dragLeft, dragTop;
+        string dragMonitor;
 
         public Bubble()
         {
@@ -160,7 +161,6 @@ namespace Yappity
                 if (e.ClickCount == 2)
                 {
                     ClearCurrentSpot();
-                    Place();
                     e.Handled = true;
                     return;
                 }
@@ -189,9 +189,14 @@ namespace Yappity
                 if (!dragging) return;
                 dragging = false;
                 pill.ReleaseMouseCapture();
-                SaveCurrentSpot();
-                Place();
+                Place(SaveCurrentSpot());
                 e.Handled = true;
+            };
+            pill.LostMouseCapture += delegate
+            {
+                if (!dragging) return;
+                dragging = false;
+                Place(SaveCurrentSpot());
             };
 
             SourceInitialized += delegate
@@ -208,6 +213,7 @@ namespace Yappity
 
         public void ShowListening()
         {
+            if (mode == Mode.Hidden) dragMonitor = null;
             mode = Mode.Listening;
             sinceSw.Restart();
             figureMove.BeginAnimation(TranslateTransform.XProperty, null);
@@ -307,6 +313,8 @@ namespace Yappity
             if (mode == Mode.Hidden) return;
             mode = Mode.Hidden;
             dragging = false;
+            dragMonitor = null;
+            if (pill.IsMouseCaptured) pill.ReleaseMouseCapture();
             hideTimer.Stop();
             var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(180));
             fade.Completed += delegate { if (mode == Mode.Hidden) { Hide(); frame.Stop(); } };
@@ -415,34 +423,71 @@ namespace Yappity
             }
         }
 
-        void SaveCurrentSpot()
+        System.Windows.Forms.Screen ScreenForBubbleCenter()
         {
-            if (Spots == null) return;
             double sx, sy;
             Dpi(out sx, out sy);
-            int cx = (int)Math.Round((Left + ActualWidth / 2) * sx);
-            int cy = (int)Math.Round((Top + ActualHeight / 2) * sy);
-            var scr = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(cx, cy));
+            double w = ActualWidth > 0 ? ActualWidth : Width;
+            double h = ActualHeight > 0 ? ActualHeight : Height;
+            int cx = (int)Math.Round((Left + w / 2) * sx);
+            int cy = (int)Math.Round((Top + h / 2) * sy);
+            return System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(cx, cy));
+        }
+
+        static System.Windows.Forms.Screen FindScreenByName(string deviceName)
+        {
+            if (string.IsNullOrEmpty(deviceName)) return null;
+            foreach (var s in System.Windows.Forms.Screen.AllScreens)
+                if (string.Equals(s.DeviceName, deviceName, StringComparison.Ordinal)) return s;
+            return null;
+        }
+
+        static void ClampSpot(ref double x, ref double y, double left, double top, double width, double height, double w, double h)
+        {
+            double maxX = Math.Max(left - 16, left + width - w + 16);
+            double maxY = Math.Max(top - 24, top + height - h + 16);
+            x = Math.Max(left - 16, Math.Min(x, maxX));
+            y = Math.Max(top - 24, Math.Min(y, maxY));
+        }
+
+        System.Windows.Forms.Screen SaveCurrentSpot()
+        {
+            var scr = ScreenForBubbleCenter();
+            if (Spots == null) return scr;
+            double sx, sy;
+            Dpi(out sx, out sy);
             var area = scr.WorkingArea;
-            double relX = Left - area.Left / sx;
-            double relY = Top - area.Top / sy;
+            double left = area.Left / sx, top = area.Top / sy, width = area.Width / sx, height = area.Height / sy;
+            double w = ActualWidth, h = ActualHeight;
+            double x = Left, y = Top;
+            ClampSpot(ref x, ref y, left, top, width, height, w, h);
+            Left = x;
+            Top = y;
+            double relX = x - left;
+            double relY = y - top;
+            dragMonitor = scr.DeviceName;
             Spots[scr.DeviceName] = relX.ToString("0.#", CultureInfo.InvariantCulture) + "," + relY.ToString("0.#", CultureInfo.InvariantCulture);
             if (SpotSaved != null) SpotSaved();
+            return scr;
         }
 
         void ClearCurrentSpot()
         {
-            if (Spots == null) return;
-            var scr = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
-            if (Spots.Remove(scr.DeviceName) && SpotSaved != null) SpotSaved();
+            dragMonitor = null;
+            var scr = IsVisible ? ScreenForBubbleCenter() : System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+            if (Spots != null && Spots.Remove(scr.DeviceName) && SpotSaved != null) SpotSaved();
+            Place(scr);
         }
 
-        // Positions the bubble on the active monitor, honoring any saved per-monitor drag spot
-        // and clamping/resetting if it would sit off-screen.
-        void Place()
+        void Place() { Place(null); }
+
+        // Positions the bubble on the active (or dragged) monitor, honoring any saved per-monitor
+        // drag spot and clamping/resetting if it would sit off-screen.
+        void Place(System.Windows.Forms.Screen preferred)
         {
             if (!IsVisible || dragging) return;
-            var scr = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+            var scr = preferred ?? (mode != Mode.Hidden ? FindScreenByName(dragMonitor) : null) ??
+                System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
             var screen = scr.WorkingArea;
             double sx, sy;
             Dpi(out sx, out sy);
@@ -472,8 +517,7 @@ namespace Yappity
                     else
                     {
                         usedSpot = true;
-                        x = Math.Max(left - 16, Math.Min(x, left + width - w + 16));
-                        y = Math.Max(top - 24, Math.Min(y, top + height - h + 16));
+                        ClampSpot(ref x, ref y, left, top, width, height, w, h);
                         Left = x;
                         Top = y;
                         return;

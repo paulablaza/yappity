@@ -30,6 +30,11 @@ namespace Yappity
         public bool Sounds { get; set; }          // soft start/stop chime
         public List<string> MicPriority { get; set; } // ordered preferred mic names (System default is always last)
         public Dictionary<string, string> BubbleSpots { get; set; } // monitor DeviceName -> "x,y" DIPs relative to WorkingArea
+        public bool SetupCompleted { get; set; }  // true once the 3-step setup is finished or skipped
+        public Dictionary<string, string> AppStyles { get; set; } // lowercase exe -> "raw", "clean", "format", "organize"
+        public string LastUpdateCheckUtc { get; set; }
+        public string LatestKnownVersion { get; set; }
+        public string LatestKnownUrl { get; set; }
 
         public Settings()
         {
@@ -51,6 +56,11 @@ namespace Yappity
             Sounds = true;
             MicPriority = new List<string>();
             BubbleSpots = new Dictionary<string, string>();
+            SetupCompleted = false;
+            AppStyles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            LastUpdateCheckUtc = "";
+            LatestKnownVersion = "";
+            LatestKnownUrl = "";
         }
 
         [ScriptIgnore]
@@ -137,11 +147,34 @@ namespace Yappity
                     var s = Json.Deserialize<Settings>(File.ReadAllText(SettingsFile)) ?? new Settings();
                     if (s.MicPriority == null) s.MicPriority = new List<string>();
                     if (s.BubbleSpots == null) s.BubbleSpots = new Dictionary<string, string>();
+                    if (!s.SetupCompleted && (!string.IsNullOrEmpty(s.ApiKeyProtected) || !string.IsNullOrEmpty(s.LocalModel)))
+                        s.SetupCompleted = true;
+                    NormalizeAppStyles(s);
+                    if (s.LastUpdateCheckUtc == null) s.LastUpdateCheckUtc = "";
+                    if (s.LatestKnownVersion == null) s.LatestKnownVersion = "";
+                    if (s.LatestKnownUrl == null) s.LatestKnownUrl = "";
                     return s;
                 }
             }
             catch (Exception e) { Log("Settings unreadable, using defaults: " + e.Message); }
             return new Settings();
+        }
+
+        static void NormalizeAppStyles(Settings s)
+        {
+            var clean = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (s.AppStyles != null)
+            {
+                foreach (var kv in s.AppStyles)
+                {
+                    string exe = (kv.Key ?? "").Trim().ToLowerInvariant();
+                    string st = (kv.Value ?? "").Trim().ToLowerInvariant();
+                    if (exe.Length == 0) continue;
+                    if (st == "raw" || st == "clean" || st == "format" || st == "organize")
+                        clean[exe] = st;
+                }
+            }
+            s.AppStyles = clean;
         }
 
         public static void SaveSettings(Settings s)

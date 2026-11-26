@@ -92,6 +92,9 @@ namespace Yappity
         readonly Grid body = new Grid();
         readonly HistoryPage history;
         readonly SettingsPage settings;
+        SetupView setupView;
+
+        public int SetupStep { get { return setupView != null && setupView.Visibility == Visibility.Visible ? setupView.CurrentStep : 0; } }
 
         public MainWindow(App app)
         {
@@ -142,7 +145,7 @@ namespace Yappity
             Content = root;
 
             SourceInitialized += delegate { StyleTitleBar(); };
-            Closed += delegate { settings.StopCapture(); settings.FlushSave(); settings.CancelLocalDownload(); history.StopAudio(); };
+            Closed += delegate { settings.StopCapture(); settings.FlushSave(); settings.CancelLocalDownload(); history.StopAudio(); CloseSetup(); };
         }
 
         // One click switches between light and dark. The icon shows what you'll get.
@@ -189,11 +192,47 @@ namespace Yappity
 
         public void ShowTab(bool showSettings)
         {
+            CloseSetup();
             tabs.Select(showSettings ? 1 : 0, IsVisible);
             Switch(showSettings);
             if (!IsVisible) Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             Activate();
+        }
+
+        public void ShowSetup(int step)
+        {
+            CloseSetup();
+            settings.StopCapture();
+            settings.FlushSave();
+            tabs.Visibility = Visibility.Collapsed;
+            history.Visibility = Visibility.Collapsed;
+            settings.Visibility = Visibility.Collapsed;
+            setupView = new SetupView(app, delegate(bool openSettings)
+            {
+                CloseSetup();
+                settings.Reload();
+                ShowTab(openSettings);
+            }, step);
+            body.Children.Add(setupView);
+            K.Rise(setupView, 0);
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+        }
+
+        void CloseSetup()
+        {
+            if (setupView == null) return;
+            setupView.Cleanup();
+            body.Children.Remove(setupView);
+            setupView = null;
+            tabs.Visibility = Visibility.Visible;
+        }
+
+        public void RefreshUpdateNotice()
+        {
+            settings.RefreshAboutLinks();
         }
 
         void Switch(bool showSettings)
@@ -652,12 +691,18 @@ namespace Yappity
         readonly PillButton localAction = new PillButton("Download", false);
         readonly Toggle localOnly = new Toggle();
         readonly StackPanel cleanupRow = new StackPanel();
+        readonly Picker appPicker = new Picker(), appStylePicker = new Picker();
+        readonly PillButton addAppStyle = new PillButton("Add", true);
+        readonly StackPanel appStyleRows = new StackPanel();
+        readonly TextBlock emptyAppStyles = K.Wrap("No app rules yet.", 12.5, K.Muted);
         readonly TextBlock localHint = K.Wrap("", 12.5, K.Muted), liveWordsHint = K.Wrap("", 12.5, K.Muted), localStatus = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock styleHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock keepHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock modeHint = K.Wrap("", 12.5, K.Muted), outputHint = K.Wrap("", 12.5, K.Muted), bubbleHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock speechHint = K.Wrap("", 12.5, K.Muted), cleanupHint = K.Wrap("", 12.5, K.Muted), languageHint = K.Wrap("", 12.5, K.Muted), themeHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock usage = K.Wrap("", 12.5, K.Muted);
+        readonly TextBlock aboutLinks = new TextBlock { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Margin = new Thickness(6, 8, 6, 0), FontFamily = K.Font, FontSize = 12, Foreground = K.B(K.Muted) };
+        FrameworkElement welcomeCard;
         readonly Field wordInput = new Field("Add a word or phrase", false, false);
         readonly PillButton addWord = new PillButton("Add", true);
         readonly WrapPanel wordChips = new WrapPanel();
@@ -692,11 +737,14 @@ namespace Yappity
             theme.SetChoices(Options.Themes);
             keep.SetChoices(Options.KeepAudio);
             style.SetChoices(Options.Styles);
+            appStylePicker.SetChoices(Options.Styles);
+            appStylePicker.Value = "clean";
             localModel.SetChoices(LocalStt.Models);
             liveWords.SetChoices(LocalStt.LiveModes);
 
             // Welcome banner when there's no key yet.
-            if (string.IsNullOrEmpty(app.Settings.ApiKey)) page.Children.Add(Welcome());
+            welcomeCard = Welcome();
+            page.Children.Add(welcomeCard);
 
             // Groq key
             page.Children.Add(Heading("Groq API key"));
@@ -797,6 +845,33 @@ namespace Yappity
             usage.Margin = new Thickness(6, 8, 6, 0);
             page.Children.Add(usage);
 
+            // Style per app
+            var gAppStyles = new Group { Margin = new Thickness(0, 12, 0, 0) };
+            var appHead = new StackPanel { Margin = new Thickness(16, 12, 14, 10) };
+            appHead.Children.Add(K.T("Style per app", 14, K.Text, FontWeights.Medium));
+            var appDesc = K.Wrap("Use a different style in specific apps. Everything else uses your default style above.", 12.5, K.Muted);
+            appDesc.Margin = new Thickness(0, 2, 0, 0);
+            appHead.Children.Add(appDesc);
+            gAppStyles.Add(appHead);
+
+            var appAddRow = new Grid { Margin = new Thickness(16, 0, 14, 12) };
+            appAddRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            appAddRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            appAddRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            appPicker.HorizontalAlignment = HorizontalAlignment.Stretch;
+            appAddRow.Children.Add(appPicker);
+            appStylePicker.Margin = new Thickness(8, 0, 0, 0);
+            Grid.SetColumn(appStylePicker, 1);
+            appAddRow.Children.Add(appStylePicker);
+            addAppStyle.Margin = new Thickness(8, 0, 0, 0);
+            Grid.SetColumn(addAppStyle, 2);
+            appAddRow.Children.Add(addAppStyle);
+            gAppStyles.Add(appAddRow);
+
+            appStyleRows.Margin = new Thickness(16, 0, 14, 12);
+            gAppStyles.Add(appStyleRows);
+            page.Children.Add(gAppStyles);
+
             // Live & offline (Moonshine)
             page.Children.Add(Heading("Live & offline (Moonshine)"));
             var gLocal = new Group();
@@ -876,6 +951,9 @@ namespace Yappity
             // Other
             page.Children.Add(Heading("Other"));
             var g4 = new Group();
+            var setupBtn = new PillButton("Open", false);
+            setupBtn.Click += delegate { app.ShowSetup(1); };
+            g4.Add(Group.Row("Setup guide", K.Wrap("Walk through your Groq key, shortcut, and a quick test yap.", 12.5, K.Muted), setupBtn));
             g4.Add(Group.Row("Sounds", K.Wrap("Play a soft chime when recording starts and stops.", 12.5, K.Muted), sounds));
             g4.Add(Group.Row("Keep recordings", keepHint, keep));
             g4.Add(Group.Row("Theme", themeHint, theme));
@@ -887,8 +965,12 @@ namespace Yappity
             about.Margin = new Thickness(6, 18, 6, 0);
             about.TextAlignment = TextAlignment.Center;
             page.Children.Add(about);
+            page.Children.Add(aboutLinks);
 
             Load();
+
+            appPicker.Opening += RefreshAppPicker;
+            addAppStyle.Click += AddAppStyle;
 
             saveTimer.Tick += delegate { saveTimer.Stop(); Save(); };
             key.TextChanged += delegate { Changed(); };
@@ -1054,9 +1136,17 @@ namespace Yappity
             Usage();
             RebuildMicList();
             RefreshAddMicChoices();
+            RebuildAppStyles();
             RefreshSpotButton();
+            RefreshAboutLinks();
+            if (!StoreApp.IsPackaged && Updater.ShouldCheck(app.Settings))
+            {
+                var ignored = app.RefreshUpdateAsync();
+            }
             if (key.Text.Length == 0) key.FocusInput();
         }
+
+        public void Reload() { Load(); }
 
         // ---- Shortcut recording ----
 
@@ -1133,9 +1223,17 @@ namespace Yappity
             liveWordsHint.Text = liveWords.Selected.About;
         }
 
+        bool HasNonRawAppStyle()
+        {
+            if (app.Settings.AppStyles == null) return false;
+            foreach (var kv in app.Settings.AppStyles)
+                if (!string.Equals(kv.Value, "raw", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
         void RefreshCleanupVisibility()
         {
-            bool showCleanup = style.Value != "raw" && !localOnly.IsOn;
+            bool showCleanup = (style.Value != "raw" || HasNonRawAppStyle()) && !localOnly.IsOn;
             cleanupRow.Visibility = showCleanup ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -1156,6 +1254,8 @@ namespace Yappity
         {
             loading = true;
             var s = app.Settings;
+            if (welcomeCard != null)
+                welcomeCard.Visibility = string.IsNullOrEmpty(s.ApiKey) ? Visibility.Visible : Visibility.Collapsed;
             key.Text = s.ApiKey;
             shortcutVk = s.ShortcutVk;
             shortcutMods = s.ShortcutMods;
@@ -1174,6 +1274,8 @@ namespace Yappity
             localOnly.IsOn = s.LocalOnly;
             sounds.IsOn = s.Sounds;
             RefreshCleanupVisibility();
+            RebuildAppStyles();
+            RefreshAboutLinks();
             RefreshLocalUi();
             RebuildMicList();
             RefreshAddMicChoices();
@@ -1514,6 +1616,138 @@ namespace Yappity
             t.MouseLeave += delegate { t.Foreground = K.B(K.Muted); };
             t.MouseLeftButtonUp += delegate { click(); };
             return t;
+        }
+
+        void RefreshAppPicker()
+        {
+            var recent = app.RecentApps();
+            var list = new List<Choice>();
+            var rules = app.Settings.AppStyles;
+            foreach (string exe in recent)
+            {
+                if (rules != null && rules.ContainsKey(exe)) continue;
+                list.Add(new Choice(exe, exe, ""));
+            }
+            if (list.Count == 0)
+            {
+                appPicker.SetChoices(new Choice[0]);
+                appPicker.Value = "";
+                appPicker.Text = "Open an app first";
+                appPicker.IsEnabled = false;
+                addAppStyle.IsEnabled = false;
+            }
+            else
+            {
+                appPicker.SetChoices(list.ToArray());
+                bool keep = !string.IsNullOrEmpty(appPicker.Value) &&
+                    list.Exists(delegate(Choice c) { return string.Equals(c.Id, appPicker.Value, StringComparison.OrdinalIgnoreCase); });
+                if (!keep) appPicker.Value = list[0].Id;
+                appPicker.IsEnabled = true;
+                addAppStyle.IsEnabled = true;
+            }
+        }
+
+        void RebuildAppStyles()
+        {
+            appStyleRows.Children.Clear();
+            var rules = app.Settings.AppStyles;
+            if (rules == null || rules.Count == 0)
+            {
+                appStyleRows.Children.Add(emptyAppStyles);
+                RefreshAppPicker();
+                return;
+            }
+
+            var keys = new List<string>(rules.Keys);
+            keys.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (string exe in keys)
+            {
+                string appExe = exe;
+                var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var label = K.T(appExe, 13.5, K.Text, FontWeights.Medium);
+                label.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(label);
+
+                var rowStyle = new Picker();
+                rowStyle.SetChoices(Options.Styles);
+                rowStyle.Value = rules[appExe];
+                rowStyle.Changed += delegate
+                {
+                    if (app.Settings.AppStyles != null)
+                        app.Settings.AppStyles[appExe] = rowStyle.Value;
+                    app.ApplySettings();
+                    RefreshCleanupVisibility();
+                };
+                Grid.SetColumn(rowStyle, 1);
+                row.Children.Add(rowStyle);
+
+                var remove = K.T("\u00D7", 15, K.Muted, FontWeights.SemiBold);
+                remove.Margin = new Thickness(10, 0, 2, 0);
+                remove.VerticalAlignment = VerticalAlignment.Center;
+                remove.Cursor = Cursors.Hand;
+                remove.ToolTip = "Remove " + appExe;
+                remove.MouseEnter += delegate { remove.Foreground = K.B(K.Danger); };
+                remove.MouseLeave += delegate { remove.Foreground = K.B(K.Muted); };
+                remove.MouseLeftButtonUp += delegate
+                {
+                    if (app.Settings.AppStyles == null || !app.Settings.AppStyles.Remove(appExe)) return;
+                    app.ApplySettings();
+                    RefreshCleanupVisibility();
+                    RebuildAppStyles();
+                };
+                Grid.SetColumn(remove, 2);
+                row.Children.Add(remove);
+                appStyleRows.Children.Add(row);
+            }
+            RefreshAppPicker();
+        }
+
+        void AddAppStyle()
+        {
+            string exe = (appPicker.Value ?? "").Trim().ToLowerInvariant();
+            if (exe.Length == 0) return;
+            if (app.Settings.AppStyles == null)
+                app.Settings.AppStyles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string chosen = string.IsNullOrEmpty(appStylePicker.Value) ? "clean" : appStylePicker.Value;
+            app.Settings.AppStyles[exe] = chosen;
+            app.ApplySettings();
+            RefreshCleanupVisibility();
+            RebuildAppStyles();
+        }
+
+        public void RefreshAboutLinks()
+        {
+            aboutLinks.Inlines.Clear();
+            if (!StoreApp.IsPackaged && app.AvailableUpdate != null)
+            {
+                string url = app.AvailableUpdate.Url;
+                var hl = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Update available (v" + app.AvailableUpdate.Version + ")"))
+                {
+                    Foreground = K.B(K.Accent),
+                    TextDecorations = null,
+                    Cursor = Cursors.Hand,
+                };
+                hl.Click += delegate { App.OpenUrl(url); };
+                aboutLinks.Inlines.Add(hl);
+            }
+            if (!string.IsNullOrWhiteSpace(App.SUPPORT_URL))
+            {
+                if (aboutLinks.Inlines.Count > 0)
+                    aboutLinks.Inlines.Add(new System.Windows.Documents.Run("  \u00B7  ") { Foreground = K.B(K.Muted) });
+                var support = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Buy me a coffee on Ko-fi"))
+                {
+                    Foreground = K.B(K.Accent),
+                    TextDecorations = null,
+                    Cursor = Cursors.Hand,
+                };
+                support.Click += delegate { App.OpenUrl(App.SUPPORT_URL); };
+                aboutLinks.Inlines.Add(support);
+            }
+            aboutLinks.Visibility = aboutLinks.Inlines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         static void Open(string url)
