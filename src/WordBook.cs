@@ -25,7 +25,7 @@ namespace Yappity
     public sealed class WordBook
     {
         public const string Format = "yappity-dictionary";
-        public const int MaxPromptChars = 500; // Whisper only reads about 224 tokens of prompt
+        public const int MaxPromptChars = 200; // keep hints short so Whisper does not bias into loops
         const long MaxImportBytes = 1024 * 1024;
 
         public readonly List<string> Words = new List<string>();
@@ -159,16 +159,27 @@ namespace Yappity
         // ---- Using it ----
 
         // Spelling hints for Whisper, most important (first) words first, cut to fit the prompt.
+        // Skips URL/domain/handle tokens (e.g. site.com, @user) which frequently trigger Whisper prompt-echo loops;
+        // post-cleanup Fixes handle those exact replacements safely after transcription.
         public string ToPrompt()
         {
             var sb = new StringBuilder();
             foreach (string w in Words)
             {
+                if (IsLoopProneToken(w)) continue;
                 if (sb.Length + w.Length + 2 > MaxPromptChars) break;
                 if (sb.Length > 0) sb.Append(", ");
                 sb.Append(w);
             }
             return sb.ToString();
+        }
+
+        static bool IsLoopProneToken(string w)
+        {
+            if (string.IsNullOrWhiteSpace(w)) return true;
+            if (w.IndexOf("://", StringComparison.Ordinal) >= 0) return true;
+            if (w.IndexOf('/') >= 0 || w.IndexOf('@') >= 0) return true;
+            return Regex.IsMatch(w, @"\.[A-Za-z]{2,}\b");
         }
 
         // Swaps whole words or phrases, ignoring case. Longer phrases win over shorter ones.

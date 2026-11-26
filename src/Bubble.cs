@@ -30,6 +30,12 @@ namespace Yappity
         public string Position = "top";
         public Dictionary<string, string> Spots;
         public Action SpotSaved;
+        bool useGlass = true;
+        public bool UseGlass
+        {
+            get { return useGlass; }
+            set { if (useGlass != value) { useGlass = value; ApplyPillLook(); } }
+        }
 
         const int Bars = 14;
         const double FigureHeight = 64;
@@ -116,18 +122,16 @@ namespace Yappity
             liveCard.Child = liveScroll;
             Panel.SetZIndex(liveCard, 0);
 
-            // Front layer: normal Yappity pill with soft-glass tint.
+            // Front layer: original compact pill when Live words is off; soft-glass pill when Live words is on.
             pill.CornerRadius = new CornerRadius(25);
             pill.MinHeight = 50;
             pill.Padding = new Thickness(6, 0, 20, 0);
-            pill.Background = new SolidColorBrush(Color.FromArgb(214, 20, 20, 26));
-            pill.BorderBrush = new SolidColorBrush(Color.FromArgb(56, 255, 255, 255));
             pill.BorderThickness = new Thickness(1);
-            pill.Effect = K.Shadow(22, 0.35);
             pill.Cursor = Cursors.SizeAll;
             pill.RenderTransform = pillScale;
             pill.RenderTransformOrigin = new Point(0.5, 0.5);
             Panel.SetZIndex(pill, 1);
+            ApplyPillLook();
 
             // She stands on the bottom edge of the pill and pokes out above it.
             var tg = new TransformGroup();
@@ -255,9 +259,26 @@ namespace Yappity
             note.Visibility = Visibility.Collapsed;
             note.Text = "";
             ClearLivePanel();
-            label.MinWidth = 116;
+            label.MinWidth = useGlass ? 116 : 0;
             label.Text = "Yap away  0:00";
             Present(0);
+        }
+
+        void ApplyPillLook()
+        {
+            if (useGlass)
+            {
+                pill.Background = new SolidColorBrush(Color.FromArgb(214, 20, 20, 26));
+                pill.BorderBrush = new SolidColorBrush(Color.FromArgb(56, 255, 255, 255));
+                pill.Effect = K.Shadow(22, 0.35);
+            }
+            else
+            {
+                pill.Background = new SolidColorBrush(Color.FromArgb(242, 22, 22, 26));
+                pill.BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
+                pill.Effect = K.Shadow(26, 0.45);
+                ClearLivePanel();
+            }
         }
 
         public void ShowNote(string text)
@@ -290,7 +311,7 @@ namespace Yappity
 
         public void ShowLiveText(string committed, string tentative)
         {
-            if (mode != Mode.Listening && mode != Mode.Working) return;
+            if (!useGlass || (mode != Mode.Listening && mode != Mode.Working)) return;
             string c = SingleLine(committed);
             string t = SingleLine(tentative);
             if (c.Length == 0 && t.Length == 0)
@@ -338,7 +359,7 @@ namespace Yappity
 
         public void ShowLiveHint(string text)
         {
-            if (mode != Mode.Listening && mode != Mode.Working) return;
+            if (!useGlass || (mode != Mode.Listening && mode != Mode.Working)) return;
             if (hasLiveWords) return;
             string s = SingleLine(text);
             if (s.Length == 0)

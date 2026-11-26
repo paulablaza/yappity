@@ -876,8 +876,8 @@ namespace Yappity
             gAppStyles.Add(appStyleRows);
             page.Children.Add(gAppStyles);
 
-            // Live & offline (Moonshine)
-            page.Children.Add(Heading("Live & offline (Moonshine)"));
+            // Live & offline (optional)
+            page.Children.Add(Heading("Local speech (optional)"));
             noModelAlert.Background = K.B(K.AccentSoft);
             noModelAlert.BorderBrush = K.B(K.Alpha(K.Accent, 90));
             noModelAlert.BorderThickness = new Thickness(1);
@@ -900,7 +900,7 @@ namespace Yappity
             var gLocal = new Group();
             gLocal.Add(tinyRow.Root);
             gLocal.Add(smallRow.Root);
-            gLocal.Add(Group.Row("Live words", K.Wrap("Shows words live in a panel below the bubble while you talk, then delivers the clean final text once you stop. English only.", 12.5, K.Muted), liveWords));
+            gLocal.Add(Group.Row("Live words", K.Wrap("Optional: shows live words in a floating card while you talk, then types the clean text once you stop. English only.", 12.5, K.Muted), liveWords));
             gLocal.Add(Group.Row("Local only", K.Wrap("Keep everything on this PC and never send audio to Groq. Requires an installed model above. English only.", 12.5, K.Muted), localOnly));
             page.Children.Add(gLocal);
             localStatus.Margin = new Thickness(6, 6, 6, 0);
@@ -1740,21 +1740,30 @@ namespace Yappity
                     app.Settings.LocalOnly = localOnly.IsOn;
                     app.ApplySettings();
                     if (row != null) row.SetProgress(0, null, K.Muted);
-                    // Track activeOps before RefreshLocalUi so Turn off/Remove stay disabled while loading in background.
-                    var warmTask = LocalStt.WarmUpAsync(id, delegate { return app.Settings.LocalModel == id; });
                     RefreshLocalUi();
                     RefreshCleanupVisibility();
-                    SetLocalStatus(LocalStt.DisplayName(id) + " is installed and loading...", K.Muted);
-                    var ignored = warmTask.ContinueWith(delegate
+                    bool shouldPrewarm = liveWords.IsOn || localOnly.IsOn || string.IsNullOrEmpty(app.Settings.ApiKey);
+                    if (shouldPrewarm)
                     {
-                        Dispatcher.BeginInvoke((Action)delegate
+                        // Track activeOps before RefreshLocalUi so Turn off/Remove stay disabled while loading in background.
+                        var warmTask = LocalStt.WarmUpAsync(id, delegate { return app.Settings.LocalModel == id; });
+                        RefreshLocalUi();
+                        SetLocalStatus(LocalStt.DisplayName(id) + " is installed and loading...", K.Muted);
+                        var ignored = warmTask.ContinueWith(delegate
                         {
-                            RefreshLocalUi();
-                            if (LocalStt.IsDownloaded(id) && app.Settings.LocalModel == id)
-                                SetLocalStatus(LocalStt.DisplayName(id) + " is installed and ready.", K.Success);
-                            app.ScheduleTrimPublic();
+                            Dispatcher.BeginInvoke((Action)delegate
+                            {
+                                RefreshLocalUi();
+                                if (LocalStt.IsDownloaded(id) && app.Settings.LocalModel == id)
+                                    SetLocalStatus(LocalStt.DisplayName(id) + " is installed and ready.", K.Success);
+                                app.ScheduleTrimPublic();
+                            });
                         });
-                    });
+                    }
+                    else
+                    {
+                        SetLocalStatus(LocalStt.DisplayName(id) + " is installed for offline backup.", K.Success);
+                    }
                 }
             }
             catch (OperationCanceledException)

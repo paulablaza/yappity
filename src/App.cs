@@ -113,6 +113,7 @@ namespace Yappity
 
             hook.Set(Settings.ShortcutVk, Settings.ShortcutMods, Settings.HoldMode);
             overlay.Position = Settings.Bubble ?? "top";
+            overlay.UseGlass = !string.Equals(Settings.LiveWords, "off", StringComparison.OrdinalIgnoreCase);
             hook.Pressed += Begin;
             hook.Released += Finish;
             hook.Toggled += delegate { if (IsRecordingOrSwitching()) Finish(); else Begin(); };
@@ -280,7 +281,10 @@ namespace Yappity
             Store.SaveSettings(Settings);
             hook.Set(Settings.ShortcutVk, Settings.ShortcutMods, Settings.HoldMode);
             overlay.Position = Settings.Bubble ?? "top";
-            if (unloadIfOff && !LocalStt.IsSupported(Settings.LocalModel) && !LocalStt.IsBusy)
+            bool liveOn = !string.Equals(Settings.LiveWords, "off", StringComparison.OrdinalIgnoreCase);
+            overlay.UseGlass = liveOn;
+            bool needLocalIdle = liveOn || Settings.LocalOnly || string.IsNullOrEmpty(Settings.ApiKey);
+            if (unloadIfOff && (!LocalStt.IsSupported(Settings.LocalModel) || !needLocalIdle) && !LocalStt.IsBusy)
                 System.Threading.Tasks.Task.Run(delegate { LocalStt.Unload(); });
             UpdateTrayText();
         }
