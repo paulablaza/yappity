@@ -127,9 +127,9 @@ namespace Yappity
             string activePrompt = BuildPrompt(language, cleanVocab);
             string first = await TranscribeOnce(apiKey, model, wav, language, cleanVocab, true, "0", CancellationToken.None).ConfigureAwait(false);
 
-            double seconds = Math.Max(0, wav.Length - 44) / 32000.0;
+            double speechSeconds = SpeechSeconds(wav);
             bool looped = HasRepetitionLoop(first, activePrompt);
-            bool suspect = looped || LooksTruncated(first, seconds);
+            bool suspect = looped || LooksTruncated(first, speechSeconds, language);
             if (!suspect) return first;
 
             // Only retry unprompted when a prompt was sent OR when the first output actually hit a decoder loop/severe cutoff.
@@ -144,16 +144,33 @@ namespace Yappity
                     string unprompted = await TranscribeOnce(apiKey, model, wav, language, "", false, retryTemp, cts.Token).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(unprompted) || HasRepetitionLoop(unprompted, activePrompt))
                         return first;
-                    int firstWords = CountWords(first);
-                    int retryWords = CountWords(unprompted);
-                    if ((looped && retryWords >= firstWords) ||
-                        retryWords > firstWords * 1.25 ||
-                        unprompted.Length > first.Length * 1.25)
+                    // When the first output looped, always prefer the clean unprompted retry even if the loop made first longer.
+                    if (looped) return unprompted;
+                    if (CountWords(unprompted) > CountWords(first) * 1.25 || unprompted.Length > first.Length * 1.25)
                         return unprompted;
                 }
             }
             catch (GroqException) { }
             return first;
+        }
+
+        static double SpeechSeconds(byte[] wav)
+        {
+            if (wav == null || wav.Length <= 44) return 0;
+            const int frameBytes = 3200; // 100 ms of 16 kHz mono 16-bit
+            int activeFrames = 0;
+            for (int off = 44; off + frameBytes <= wav.Length; off += frameBytes)
+            {
+                int peak = 0;
+                for (int i = off; i + 1 < off + frameBytes; i += 2)
+                {
+                    int s = (short)(wav[i] | (wav[i + 1] << 8));
+                    if (s < 0) s = -s;
+                    if (s > peak) peak = s;
+                }
+                if (peak >= 250) activeFrames++;
+            }
+            return activeFrames * 0.1;
         }
 
         static string BuildPrompt(string language, string cleanVocab)
@@ -191,13 +208,26 @@ namespace Yappity
             }
         }
 
-        static bool LooksTruncated(string text, double seconds)
+        static bool LooksTruncated(string text, double speechSeconds, string language)
         {
             string s = (text ?? "").Trim();
-            if (s.Length == 0) return seconds >= 1.5;
-            if (seconds < 20) return false;
-            double minWordsPerSec = seconds >= 40 ? 1.15 : 0.90;
-            return CountWords(s) < seconds * minWordsPerSec;
+            if (s.Length == 0) return speechSeconds >= 1.5;
+            if (speechSeconds < 20) return false;
+            if (IsSpacelessScript(language, s)) return s.Length < speechSeconds * 0.50;
+            return CountWords(s) < speechSeconds * 0.45;
+        }
+
+        static bool IsSpacelessScript(string language, string text)
+        {
+            string lang = (language ?? "").Trim().ToLowerInvariant();
+            if (lang == "zh" || lang == "ja" || lang == "ko" || lang == "th") return true;
+            foreach (char ch in text)
+            {
+                if ((ch >= '\u3040' && ch <= '\u30FF') || (ch >= '\u4E00' && ch <= '\u9FFF') ||
+                    (ch >= '\uAC00' && ch <= '\uD7AF') || (ch >= '\u0E00' && ch <= '\u0E7F'))
+                    return true;
+            }
+            return false;
         }
 
         static int CountWords(string text)
@@ -206,9 +236,14 @@ namespace Yappity
             return System.Text.RegularExpressions.Regex.Matches(text, @"\S+").Count;
         }
 
-        internal static bool LooksSuspectWhisperOutput(string text, string prompt, double seconds)
+        internal static bool LooksSuspectWhisperOutput(string text, string prompt, double speechSeconds)
         {
-            return HasRepetitionLoop(text, prompt) || LooksTruncated(text, seconds);
+            return LooksSuspectWhisperOutput(text, prompt, speechSeconds, "");
+        }
+
+        internal static bool LooksSuspectWhisperOutput(string text, string prompt, double speechSeconds, string language)
+        {
+            return HasRepetitionLoop(text, prompt) || LooksTruncated(text, speechSeconds, language);
         }
 
         internal static bool HasRepetitionLoop(string text, string prompt)
@@ -221,9 +256,28 @@ namespace Yappity
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 return true;
 
-            // Any 4+ char prompt token repeated 3+ times consecutively.
+            // Same 4+ char word repeated 3+ times consecutively anywhere (e.g. "Pagina Pagina Pagina").
+            if (System.Text.RegularExpressions.Regex.IsMatch(s,
+                @"\b([A-Za-z0-9]{4,})(?:[\s,.-]+\1\b){2,}",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                return true;
+
+            // Text ends mid-loop: a 5+ char word repeated 4+ times inside the last 120 chars.
+            string tail = s.Length > 120 ? s.Substring(s.Length - 120) : s;
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(tail, @"\b[A-Za-z0-9]{5,}\b"))
+            {
+                string w = m.Value;
+                int c;
+                counts.TryGetValue(w, out c);
+                if (c + 1 >= 4) return true;
+                counts[w] = c + 1;
+            }
+
+            // Prompt token echoing: 3+ times consecutively anywhere, or 3+ times inside the last 100 chars.
             if (!string.IsNullOrWhiteSpace(prompt))
             {
+                string ptail = s.Length > 100 ? s.Substring(s.Length - 100) : s;
                 foreach (string rawTok in prompt.Split(new[] { ',', ' ', '\t', '\r', '\n', '.' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     if (rawTok.Length < 4) continue;
@@ -231,6 +285,10 @@ namespace Yappity
                     if (System.Text.RegularExpressions.Regex.IsMatch(s,
                         @"\b" + esc + @"(?:[\s,.-]+\b" + esc + @"\b){2,}",
                         System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                        return true;
+                    if (System.Text.RegularExpressions.Regex.Matches(ptail,
+                        @"\b" + esc + @"\b",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count >= 3)
                         return true;
                 }
             }
