@@ -124,25 +124,47 @@ namespace Yappity
         public static async Task<string> Transcribe(string apiKey, string model, byte[] wav, string language, string vocabulary)
         {
             string cleanVocab = (vocabulary ?? "").Trim();
-            string first = await TranscribeOnce(apiKey, model, wav, language, cleanVocab).ConfigureAwait(false);
-            if (cleanVocab.Length == 0) return first;
+            string activePrompt = BuildPrompt(language, cleanVocab);
+            string first = await TranscribeOnce(apiKey, model, wav, language, cleanVocab, true, "0", CancellationToken.None).ConfigureAwait(false);
 
             double seconds = Math.Max(0, wav.Length - 44) / 32000.0;
-            if (!LooksSuspectWhisperOutput(first, cleanVocab, seconds)) return first;
+            bool looped = HasRepetitionLoop(first, activePrompt);
+            bool suspect = looped || LooksTruncated(first, seconds);
+            if (!suspect) return first;
 
-            // If vocabulary biasing triggered a hallucination loop or early cutoff, retry without the dictionary prompt.
+            // Only retry unprompted when a prompt was sent OR when the first output actually hit a decoder loop/severe cutoff.
+            if (activePrompt.Length == 0 && !looped && !string.IsNullOrWhiteSpace(first))
+                return first;
+
             try
             {
-                string unprompted = await TranscribeOnce(apiKey, model, wav, language, "").ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(unprompted) && !HasRepetitionLoop(unprompted, cleanVocab) &&
-                    (HasRepetitionLoop(first, cleanVocab) || unprompted.Length > first.Length * 1.10))
-                    return unprompted;
+                string retryTemp = activePrompt.Length == 0 ? "0.2" : "0";
+                using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                {
+                    string unprompted = await TranscribeOnce(apiKey, model, wav, language, "", false, retryTemp, cts.Token).ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(unprompted) || HasRepetitionLoop(unprompted, activePrompt))
+                        return first;
+                    int firstWords = CountWords(first);
+                    int retryWords = CountWords(unprompted);
+                    if ((looped && retryWords >= firstWords) ||
+                        retryWords > firstWords * 1.25 ||
+                        unprompted.Length > first.Length * 1.25)
+                        return unprompted;
+                }
             }
             catch (GroqException) { }
             return first;
         }
 
-        static async Task<string> TranscribeOnce(string apiKey, string model, byte[] wav, string language, string vocabulary)
+        static string BuildPrompt(string language, string cleanVocab)
+        {
+            if (language == "mixed-tl")
+                return TaglishPrompt + (cleanVocab.Length > 0 ? " " + cleanVocab : "");
+            return cleanVocab;
+        }
+
+        static async Task<string> TranscribeOnce(string apiKey, string model, byte[] wav, string language,
+            string vocabulary, bool usePrompt, string temperature, CancellationToken ct)
         {
             using (var form = new MultipartFormDataContent())
             {
@@ -151,79 +173,67 @@ namespace Yappity
                 AddPart(form, file, "file", "audio.wav");
                 AddPart(form, new StringContent(model), "model", null);
                 AddPart(form, new StringContent("json"), "response_format", null);
-                AddPart(form, new StringContent("0"), "temperature", null);
-                string prompt = (vocabulary ?? "").Trim();
-                if (language == "mixed-tl")
-                    prompt = TaglishPrompt + (prompt.Length > 0 ? " " + prompt : "");
-                else if (!string.IsNullOrWhiteSpace(language))
+                AddPart(form, new StringContent(temperature ?? "0"), "temperature", null);
+                if (!string.IsNullOrWhiteSpace(language) && language != "mixed-tl")
                     AddPart(form, new StringContent(language.Trim().ToLowerInvariant()), "language", null);
-                if (prompt.Length > 0)
-                    AddPart(form, new StringContent(prompt), "prompt", null);
+                if (usePrompt)
+                {
+                    string prompt = BuildPrompt(language, (vocabulary ?? "").Trim());
+                    if (prompt.Length > 0)
+                        AddPart(form, new StringContent(prompt), "prompt", null);
+                }
 
                 var req = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "audio/transcriptions");
                 req.Content = form;
-                var json = await Send(req, apiKey, model).ConfigureAwait(false);
+                var json = await Send(req, apiKey, model, ct).ConfigureAwait(false);
                 object text;
                 return json.TryGetValue("text", out text) && text != null ? text.ToString().Trim() : "";
             }
         }
 
-        internal static bool LooksSuspectWhisperOutput(string text, string prompt, double seconds)
+        static bool LooksTruncated(string text, double seconds)
         {
             string s = (text ?? "").Trim();
             if (s.Length == 0) return seconds >= 1.5;
-            if (HasRepetitionLoop(s, prompt)) return true;
-            if (EndsWithPromptToken(s, prompt)) return true;
-            // Long recordings (>30s) cut off mid-audio by an early Whisper EOS have unusually low char/sec density.
-            if (seconds >= 30 && s.Length < seconds * 6.5) return true;
-            return false;
+            if (seconds < 20) return false;
+            double minWordsPerSec = seconds >= 40 ? 1.15 : 0.90;
+            return CountWords(s) < seconds * minWordsPerSec;
         }
 
-        static bool EndsWithPromptToken(string text, string prompt)
+        static int CountWords(string text)
         {
-            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(prompt)) return false;
-            string s = text.Trim();
-            string tail = s.Length > 40 ? s.Substring(s.Length - 40) : s;
-            foreach (string rawTok in prompt.Split(new[] { ',', ' ', '\t', '\r', '\n', '.' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (rawTok.Length < 4) continue;
-                if (System.Text.RegularExpressions.Regex.IsMatch(tail,
-                    @"\b" + System.Text.RegularExpressions.Regex.Escape(rawTok) + @"[\.\!\?\s]*$",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                    return true;
-            }
-            return false;
+            if (string.IsNullOrWhiteSpace(text)) return 0;
+            return System.Text.RegularExpressions.Regex.Matches(text, @"\S+").Count;
+        }
+
+        internal static bool LooksSuspectWhisperOutput(string text, string prompt, double seconds)
+        {
+            return HasRepetitionLoop(text, prompt) || LooksTruncated(text, seconds);
         }
 
         internal static bool HasRepetitionLoop(string text, string prompt)
         {
             if (string.IsNullOrWhiteSpace(text)) return false;
             string s = text.Trim();
-            // 3+ consecutive identical words, or 2+ repeated multi-word phrases at/near the end.
-            if (System.Text.RegularExpressions.Regex.IsMatch(s, @"\b([A-Za-z0-9]{3,})(?:[\s,.-]+\1\b){2,}",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                return true;
-            if (System.Text.RegularExpressions.Regex.IsMatch(s, @"\b([A-Za-z0-9]{2,}\s+[A-Za-z0-9]{2,}(?:\s+[A-Za-z0-9]{2,})?)(?:[\s,.-]+\1\b){1,}",
+            // Same 1-4 word n-gram repeated 4+ times in a row.
+            if (System.Text.RegularExpressions.Regex.IsMatch(s,
+                @"\b([A-Za-z0-9]+(?:[\s,.-]+[A-Za-z0-9]+){0,3})(?:[\s,.-]+\1\b){3,}",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 return true;
 
-            // Any 4+ char prompt token echoing >= 2 times near the last 160 chars (e.g. "...Ablaza ... Ablaza").
+            // Any 4+ char prompt token repeated 3+ times consecutively.
             if (!string.IsNullOrWhiteSpace(prompt))
             {
-                string tail = s.Length > 160 ? s.Substring(s.Length - 160) : s;
                 foreach (string rawTok in prompt.Split(new[] { ',', ' ', '\t', '\r', '\n', '.' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     if (rawTok.Length < 4) continue;
-                    var m = System.Text.RegularExpressions.Regex.Matches(tail,
-                        @"\b" + System.Text.RegularExpressions.Regex.Escape(rawTok) + @"\b",
-                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                    if (m.Count >= 2) return true;
+                    string esc = System.Text.RegularExpressions.Regex.Escape(rawTok);
+                    if (System.Text.RegularExpressions.Regex.IsMatch(s,
+                        @"\b" + esc + @"(?:[\s,.-]+\b" + esc + @"\b){2,}",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                        return true;
                 }
             }
-            // Trailing YouTube/Whisper silence hallucination boilerplate.
-            if (System.Text.RegularExpressions.Regex.IsMatch(s, @"(?:thank you for watching|thanks for watching|subtitles by)[\.\!\s]*$",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase) && s.Length > 120)
-                return true;
             return false;
         }
 
