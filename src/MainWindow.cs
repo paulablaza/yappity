@@ -599,16 +599,23 @@ namespace Yappity
         readonly Picker localModel = new Picker(), liveWords = new Picker();
         readonly PillButton localAction = new PillButton("Download", false);
         readonly Toggle localOnly = new Toggle();
+        readonly StackPanel cleanupRow = new StackPanel();
         readonly TextBlock localHint = K.Wrap("", 12.5, K.Muted), liveWordsHint = K.Wrap("", 12.5, K.Muted), localStatus = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock styleHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock keepHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock modeHint = K.Wrap("", 12.5, K.Muted), outputHint = K.Wrap("", 12.5, K.Muted), bubbleHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock speechHint = K.Wrap("", 12.5, K.Muted), cleanupHint = K.Wrap("", 12.5, K.Muted), languageHint = K.Wrap("", 12.5, K.Muted), themeHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock usage = K.Wrap("", 12.5, K.Muted);
-        readonly Field vocab = new Field("Yappity, Groq, Barestack", true, false);
+        readonly Field wordInput = new Field("Add a word or phrase", false, false);
+        readonly PillButton addWord = new PillButton("Add", true);
+        readonly WrapPanel wordChips = new WrapPanel();
+        readonly TextBlock emptyWords = K.Wrap("No words yet.", 12.5, K.Muted);
         readonly Field fixes = new Field("yapity -> Yappity", true, false);
         readonly PillButton exportWords = new PillButton("Export", false);
         readonly PillButton importWords = new PillButton("Import", false);
+        readonly PillButton toggleFixes = new PillButton("Show", false);
+        readonly TextBlock fixesSummary = K.Wrap("", 12.5, K.Muted);
+        readonly StackPanel fixesPanel = new StackPanel { Visibility = Visibility.Collapsed };
         readonly TextBlock wordsStatus = K.Wrap("", 12.5, K.Muted);
         readonly Toggle startup = new Toggle();
         readonly DispatcherTimer saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -708,9 +715,13 @@ namespace Yappity
             page.Children.Add(Heading("Models"));
             var g2 = new Group();
             g2.Add(Group.Row("Speech to text", speechHint, speech));
-            g2.Add(Group.Row("Cleanup", cleanupHint, cleanup));
-            g2.Add(Group.Row("Style", styleHint, style));
             g2.Add(Group.Row("Language", languageHint, language));
+            var styleBlock = new StackPanel();
+            styleBlock.Children.Add(Group.Row("Style", styleHint, style));
+            cleanupRow.Children.Add(new Rectangle { Height = 1, Fill = K.B(K.Line), Margin = new Thickness(16, 0, 0, 0) });
+            cleanupRow.Children.Add(Group.Row("Cleanup model", cleanupHint, cleanup));
+            styleBlock.Children.Add(cleanupRow);
+            g2.Add(styleBlock);
             page.Children.Add(g2);
             usage.Margin = new Thickness(6, 8, 6, 0);
             page.Children.Add(usage);
@@ -718,8 +729,9 @@ namespace Yappity
             // Live & offline (Moonshine)
             page.Children.Add(Heading("Live & offline (Moonshine)"));
             var gLocal = new Group();
-            var localRight = new StackPanel { Orientation = Orientation.Horizontal };
-            localAction.Margin = new Thickness(8, 0, 0, 0);
+            var localRight = new StackPanel { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Right };
+            localAction.Margin = new Thickness(0, 6, 0, 0);
+            localAction.HorizontalAlignment = HorizontalAlignment.Right;
             localRight.Children.Add(localModel);
             localRight.Children.Add(localAction);
             gLocal.Add(Group.Row("Local model", localHint, localRight));
@@ -730,21 +742,63 @@ namespace Yappity
             page.Children.Add(localStatus);
 
             // Dictionary
-            page.Children.Add(Heading("Your dictionary"));
+            page.Children.Add(Heading("Dictionary"));
             var g3 = new Group();
-            g3.Add(WordsBlock("Words to spell right", "Names, brands or slang Whisper keeps getting wrong, separated by commas. Put the important ones first, Whisper only reads about the first 500 characters.", vocab, null));
-            fixes.Box.AcceptsReturn = true;
+            var dictBlock = new StackPanel { Margin = new Thickness(16, 12, 14, 14) };
+            var dictHint = K.Wrap("Names, brands or words Yappity gets wrong.", 12.5, K.Muted);
+            dictHint.Margin = new Thickness(0, 0, 0, 10);
+            dictBlock.Children.Add(dictHint);
+
+            var addRow = new Grid();
+            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            addWord.Margin = new Thickness(8, 0, 0, 0);
+            Grid.SetColumn(addWord, 1);
+            addRow.Children.Add(wordInput);
+            addRow.Children.Add(addWord);
+            dictBlock.Children.Add(addRow);
+
+            wordChips.Margin = new Thickness(0, 10, 0, 0);
+            emptyWords.Margin = new Thickness(2, 10, 0, 2);
+            dictBlock.Children.Add(wordChips);
+            dictBlock.Children.Add(emptyWords);
+
             var wordButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-            importWords.Margin = new Thickness(8, 0, 0, 0);
-            wordButtons.Children.Add(exportWords);
+            exportWords.Margin = new Thickness(8, 0, 0, 0);
             wordButtons.Children.Add(importWords);
-            g3.Add(WordsBlock("Fixes", "One per line, like \"yapity -> Yappity\". When Whisper still writes the left side, Yappity types the right side instead.", fixes, wordButtons));
+            wordButtons.Children.Add(exportWords);
+            dictBlock.Children.Add(wordButtons);
+            g3.Add(dictBlock);
             page.Children.Add(g3);
-            var vocabHint = K.Wrap("Export saves your dictionary as a file. Import it on your other PC to bring your words along. Importing only adds, it never removes anything.", 12.5, K.Muted);
-            vocabHint.Margin = new Thickness(6, 8, 6, 0);
-            page.Children.Add(vocabHint);
-            wordsStatus.Margin = new Thickness(6, 4, 6, 0);
+            wordsStatus.Margin = new Thickness(6, 6, 6, 0);
             page.Children.Add(wordsStatus);
+
+            // Optional replacements (kept separate from the word list)
+            var gFixes = new Group { Margin = new Thickness(0, 10, 0, 0) };
+            var fixesHeader = Group.Row("Word fixes (optional)", fixesSummary, toggleFixes);
+            fixes.Box.AcceptsReturn = true;
+            fixesPanel.Margin = new Thickness(16, 0, 14, 14);
+            var fixesHint = K.Wrap("One per line, like \"yapity -> Yappity\". When speech-to-text writes the left side, Yappity swaps in the right side.", 12.5, K.Muted);
+            fixesHint.Margin = new Thickness(0, 0, 0, 8);
+            fixesPanel.Children.Add(fixesHint);
+            fixesPanel.Children.Add(fixes);
+            var fixesWrap = new StackPanel();
+            fixesWrap.Children.Add(fixesHeader);
+            fixesWrap.Children.Add(fixesPanel);
+            gFixes.Add(fixesWrap);
+            page.Children.Add(gFixes);
+
+            addWord.Click += AddWordFromInput;
+            wordInput.Box.KeyDown += delegate(object s, KeyEventArgs ev)
+            {
+                if (ev.Key == Key.Enter) { ev.Handled = true; AddWordFromInput(); }
+            };
+            toggleFixes.Click += delegate
+            {
+                bool showFixes = fixesPanel.Visibility != Visibility.Visible;
+                fixesPanel.Visibility = showFixes ? Visibility.Visible : Visibility.Collapsed;
+                toggleFixes.Text = showFixes ? "Hide" : "Show";
+            };
             exportWords.Click += ExportWords;
             importWords.Click += ImportWords;
 
@@ -766,10 +820,9 @@ namespace Yappity
 
             saveTimer.Tick += delegate { saveTimer.Stop(); Save(); };
             key.TextChanged += delegate { Changed(); };
-            vocab.TextChanged += delegate { Changed(); };
             fixes.TextChanged += delegate { Changed(); };
             foreach (var p in new[] { mode, output, bubble, speech, cleanup, language, keep, style, liveWords })
-                p.Changed += delegate { Hints(); Changed(); };
+                p.Changed += delegate { Hints(); RefreshCleanupVisibility(); Changed(); };
             localModel.Changed += delegate
             {
                 Hints();
@@ -812,7 +865,7 @@ namespace Yappity
                     StartLocalDownload(id);
                 }
             };
-            localOnly.Changed += delegate { Changed(); };
+            localOnly.Changed += delegate { RefreshCleanupVisibility(); Changed(); };
             theme.Changed += delegate
             {
                 saveTimer.Stop();
@@ -980,6 +1033,12 @@ namespace Yappity
             liveWordsHint.Text = liveWords.Selected.About;
         }
 
+        void RefreshCleanupVisibility()
+        {
+            bool showCleanup = style.Value != "raw" && !localOnly.IsOn;
+            cleanupRow.Visibility = showCleanup ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         void Usage()
         {
             int a = Groq.Remaining(speech.Value);
@@ -1013,9 +1072,11 @@ namespace Yappity
             localModel.Value = s.LocalModel;
             liveWords.Value = s.LiveWords;
             localOnly.IsOn = s.LocalOnly;
+            RefreshCleanupVisibility();
             RefreshLocalUi();
-            vocab.Text = app.Words.WordsText;
+            RebuildWordList();
             fixes.Text = app.Words.FixesText;
+            UpdateFixesSummary();
             if (!StoreApp.IsPackaged)
                 try { startup.IsOn = Store.StartsWithWindows; } catch (Exception) { }
             Status(string.IsNullOrEmpty(s.ApiKey) ? "Your key gets encrypted and stays on this PC." : "", K.Muted);
@@ -1059,29 +1120,83 @@ namespace Yappity
             app.RefreshHistory();
         }
 
-        static FrameworkElement WordsBlock(string title, string hint, Field field, FrameworkElement below)
+        void RebuildWordList()
         {
-            var block = new StackPanel { Margin = new Thickness(14, 12, 14, 14) };
-            block.Children.Add(K.T(title, 14, K.Text, FontWeights.Medium));
-            var text = K.Wrap(hint, 12.5, K.Muted);
-            text.Margin = new Thickness(0, 2, 0, 8);
-            block.Children.Add(text);
-            field.BorderThickness = new Thickness(1);
-            block.Children.Add(field);
-            if (below != null) block.Children.Add(below);
-            return block;
+            wordChips.Children.Clear();
+            foreach (string word in app.Words.Words)
+            {
+                string w = word;
+                var chip = new Border
+                {
+                    Background = K.B(K.Surface2),
+                    BorderBrush = K.B(K.Line),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(10, 4, 8, 5),
+                    Margin = new Thickness(0, 0, 6, 6),
+                };
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                row.Children.Add(K.T(w, 13, K.Text, FontWeights.Normal));
+                var x = K.T("\u00D7", 14, K.Muted, FontWeights.SemiBold);
+                x.Margin = new Thickness(8, -1, 0, 0);
+                x.Cursor = Cursors.Hand;
+                x.ToolTip = "Remove " + w;
+                x.MouseEnter += delegate { x.Foreground = K.B(K.Danger); };
+                x.MouseLeave += delegate { x.Foreground = K.B(K.Muted); };
+                x.MouseLeftButtonUp += delegate
+                {
+                    if (!app.Words.RemoveWord(w)) return;
+                    try { app.Words.Save(); }
+                    catch (Exception e) { Store.Log("Couldn't save the dictionary: " + e.Message); WordsStatus("Couldn't save your dictionary: " + e.Message, K.Danger); return; }
+                    RebuildWordList();
+                    WordsStatus("", K.Muted);
+                };
+                row.Children.Add(x);
+                chip.Child = row;
+                wordChips.Children.Add(chip);
+            }
+            bool any = app.Words.Words.Count > 0;
+            wordChips.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+            emptyWords.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        void AddWordFromInput()
+        {
+            string raw = (wordInput.Text ?? "").Trim();
+            if (raw.Length == 0) return;
+            if (!app.Words.AddWord(raw))
+            {
+                WordsStatus("That word is already in your dictionary.", K.Muted);
+                return;
+            }
+            wordInput.Text = "";
+            try { app.Words.Save(); }
+            catch (Exception e) { Store.Log("Couldn't save the dictionary: " + e.Message); WordsStatus("Couldn't save your dictionary: " + e.Message, K.Danger); return; }
+            RebuildWordList();
+            WordsStatus("", K.Muted);
+        }
+
+        void UpdateFixesSummary()
+        {
+            int n = app.Words.Fixes.Count;
+            fixesSummary.Text = n == 0 ? "Automatically swap a wrong spelling for the right one." : n + (n == 1 ? " fix active." : " fixes active.");
         }
 
         void SaveWords()
         {
-            if (vocab.Text == app.Words.WordsText && fixes.Text == app.Words.FixesText) return;
-            app.Words.SetWords(vocab.Text);
+            if (fixes.Text == app.Words.FixesText) return;
             app.Words.SetFixes(fixes.Text);
+            UpdateFixesSummary();
             try { app.Words.Save(); }
             catch (Exception e) { Store.Log("Couldn't save the dictionary: " + e.Message); WordsStatus("Couldn't save your dictionary: " + e.Message, K.Danger); }
         }
 
-        void WordsStatus(string text, Color color) { wordsStatus.Text = text; wordsStatus.Foreground = K.B(color); }
+        void WordsStatus(string text, Color color)
+        {
+            wordsStatus.Text = text;
+            wordsStatus.Foreground = K.B(color);
+            wordsStatus.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+        }
 
         void ExportWords()
         {
@@ -1091,14 +1206,13 @@ namespace Yappity
             {
                 FileName = "yappity-dictionary.txt",
                 DefaultExt = ".txt",
-                Filter = "Text file (*.txt)|*.txt|Yappity dictionary (*.json)|*.json",
-                FilterIndex = 1
+                Filter = "Text files (*.txt)|*.txt"
             };
             if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
             try
             {
                 app.Words.Export(dlg.FileName);
-                WordsStatus("Saved. Import that file on your other device to bring these words along.", K.Success);
+                WordsStatus("Saved. Import that .txt file on your other PC to bring your words along.", K.Success);
             }
             catch (Exception e) { WordsStatus("Couldn't save it there: " + e.Message, K.Danger); }
         }
@@ -1110,17 +1224,14 @@ namespace Yappity
             var dlg = new Microsoft.Win32.OpenFileDialog
             {
                 DefaultExt = ".txt",
-                Filter = "Dictionary files (*.txt;*.json)|*.txt;*.json|Text files (*.txt)|*.txt|Yappity dictionary (*.json)|*.json|All files (*.*)|*.*"
+                Filter = "Text files (*.txt)|*.txt"
             };
             if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
             try
             {
                 string result = app.Words.Import(dlg.FileName);
                 app.Words.Save();
-                loading = true;
-                vocab.Text = app.Words.WordsText;
-                fixes.Text = app.Words.FixesText;
-                loading = false;
+                RebuildWordList();
                 WordsStatus(result, K.Success);
             }
             catch (FormatException e) { WordsStatus(e.Message, K.Danger); }

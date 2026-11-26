@@ -119,11 +119,20 @@ namespace Yappity
             return false;
         }
 
-        bool AddWord(string word)
+        public bool AddWord(string word)
         {
             string w = Clean(word);
             if (w.Length == 0 || !wordSet.Add(w)) return false;
             Words.Add(w);
+            return true;
+        }
+
+        public bool RemoveWord(string word)
+        {
+            string w = Clean(word);
+            if (w.Length == 0 || !wordSet.Remove(w)) return false;
+            for (int i = Words.Count - 1; i >= 0; i--)
+                if (string.Equals(Words[i], w, StringComparison.OrdinalIgnoreCase)) Words.RemoveAt(i);
             return true;
         }
 
@@ -212,8 +221,6 @@ namespace Yappity
         {
             var sb = new StringBuilder();
             foreach (string w in Words) sb.AppendLine(w);
-            if (Words.Count > 0 && Fixes.Count > 0) sb.AppendLine();
-            foreach (var f in Fixes) sb.Append(f.Heard).Append(" -> ").AppendLine(f.Write);
             return sb.ToString();
         }
 
@@ -252,54 +259,35 @@ namespace Yappity
                     throw new FormatException("That doesn't look like a text dictionary file.");
 
             string trimmed = text.TrimStart();
-            if (trimmed.StartsWith("{", StringComparison.Ordinal))
-            {
-                Read(text);
-                return;
-            }
+            if (trimmed.StartsWith("{", StringComparison.Ordinal) || trimmed.StartsWith("[", StringComparison.Ordinal))
+                throw new FormatException("Pick a plain .txt file with one word per line.");
 
             foreach (string rawLine in text.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 string line = rawLine.Trim();
-                if (line.Length == 0 || line[0] == '#') continue;
-                string heard, write;
-                if (SplitFix(line, out heard, out write))
-                {
-                    AddFix(heard, write, true);
-                    continue;
-                }
-                foreach (string part in line.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
-                    AddWord(part);
+                if (line.Length > 0) AddWord(line);
             }
 
-            if (Words.Count == 0 && Fixes.Count == 0)
-                throw new FormatException("That file has no words or fixes in it.");
-            fixer = null;
+            if (Words.Count == 0)
+                throw new FormatException("That file has no words in it.");
         }
 
         public void Export(string path)
         {
-            string content = string.Equals(Path.GetExtension(path), ".json", StringComparison.OrdinalIgnoreCase) ? ToJson() : ToText();
-            File.WriteAllText(path, content, new UTF8Encoding(false));
+            File.WriteAllText(path, ToText(), new UTF8Encoding(false));
         }
 
-        // Merges a file into this dictionary. Nothing already here is removed.
-        // For a fix you already have, the imported spelling wins.
+        // Merges a plain .txt file into this dictionary, skipping duplicates.
         public string Import(string path)
         {
             if (new FileInfo(path).Length > MaxImportBytes) throw new FormatException("That file is too big to be a dictionary.");
             string raw = File.ReadAllText(path);
             var incoming = new WordBook();
-            if (string.Equals(Path.GetExtension(path), ".json", StringComparison.OrdinalIgnoreCase))
-                incoming.Read(raw);
-            else
-                incoming.ReadText(raw);
-            int words = 0, fixes = 0;
+            incoming.ReadText(raw);
+            int words = 0;
             foreach (string w in incoming.Words) if (AddWord(w)) words++;
-            foreach (var f in incoming.Fixes) if (AddFix(f.Heard, f.Write, true)) fixes++;
-            fixer = null;
-            if (words == 0 && fixes == 0) return "You already had everything in that file.";
-            return "Added " + Count(words, "word") + (words > 0 && fixes > 0 ? " and " : "") + (fixes > 0 || words == 0 ? Count(fixes, "fix") : "") + ".";
+            if (words == 0) return "You already had every word in that file.";
+            return "Added " + Count(words, "word") + ".";
         }
 
         static string Count(int n, string noun)

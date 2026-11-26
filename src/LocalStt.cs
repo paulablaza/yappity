@@ -22,9 +22,9 @@ namespace Yappity
         {
             new Choice("", "Off (0 MB)",
                 "No local model is loaded or downloaded. Yappity uses Groq in the cloud and keeps idle RAM around 2 to 3 MB."),
-            new Choice("tiny", "Moonshine Tiny (Recommended, about 70 MB disk, about 120 MB RAM)",
-                "Shows English words live as you talk and steps in automatically when you're offline or have no Groq key. Downloads once to your AppData folder."),
-            new Choice("small", "Moonshine Small (about 165 MB disk, about 400 MB RAM)",
+            new Choice("tiny", "Tiny (70 MB disk, 120 MB RAM)",
+                "Recommended. Shows English words live as you talk and steps in automatically when you're offline or have no Groq key."),
+            new Choice("small", "Small (165 MB disk, 400 MB RAM)",
                 "More accurate English live preview and offline fallback, using more disk space and memory."),
         };
 
