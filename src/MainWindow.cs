@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -141,7 +142,7 @@ namespace Yappity
             Content = root;
 
             SourceInitialized += delegate { StyleTitleBar(); };
-            Closed += delegate { settings.StopCapture(); history.StopAudio(); };
+            Closed += delegate { settings.StopCapture(); settings.FlushSave(); settings.CancelLocalDownload(); history.StopAudio(); };
         }
 
         // One click switches between light and dark. The icon shows what you'll get.
@@ -595,6 +596,10 @@ namespace Yappity
         readonly Picker presets = new Picker();
         readonly TextBlock shortcutHint = K.Wrap("", 12.5, K.Muted);
         readonly Picker mode = new Picker(), output = new Picker(), bubble = new Picker(), speech = new Picker(), cleanup = new Picker(), language = new Picker(), theme = new Picker(), keep = new Picker(), style = new Picker();
+        readonly Picker localModel = new Picker(), liveWords = new Picker();
+        readonly PillButton localAction = new PillButton("Download", false);
+        readonly Toggle localOnly = new Toggle();
+        readonly TextBlock localHint = K.Wrap("", 12.5, K.Muted), liveWordsHint = K.Wrap("", 12.5, K.Muted), localStatus = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock styleHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock keepHint = K.Wrap("", 12.5, K.Muted);
         readonly TextBlock modeHint = K.Wrap("", 12.5, K.Muted), outputHint = K.Wrap("", 12.5, K.Muted), bubbleHint = K.Wrap("", 12.5, K.Muted);
@@ -607,6 +612,7 @@ namespace Yappity
         readonly TextBlock wordsStatus = K.Wrap("", 12.5, K.Muted);
         readonly Toggle startup = new Toggle();
         readonly DispatcherTimer saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        CancellationTokenSource localCts;
         int shortcutVk, shortcutMods;
         bool capturing, loading;
 
@@ -626,6 +632,8 @@ namespace Yappity
             theme.SetChoices(Options.Themes);
             keep.SetChoices(Options.KeepAudio);
             style.SetChoices(Options.Styles);
+            localModel.SetChoices(LocalStt.Models);
+            liveWords.SetChoices(LocalStt.LiveModes);
 
             // Welcome banner when there's no key yet.
             if (string.IsNullOrEmpty(app.Settings.ApiKey)) page.Children.Add(Welcome());
@@ -666,7 +674,8 @@ namespace Yappity
                     Status("Your key works, so you're good to go.", K.Success);
                 }
                 catch (GroqException ex) { Status(ex.Message, K.Danger); }
-                test.IsEnabled = true;
+                catch (Exception ex) { Status("Couldn't check your key: " + ex.Message, K.Danger); }
+                finally { test.IsEnabled = true; }
             };
 
             // Shortcut
@@ -705,6 +714,20 @@ namespace Yappity
             page.Children.Add(g2);
             usage.Margin = new Thickness(6, 8, 6, 0);
             page.Children.Add(usage);
+
+            // Live & offline (Moonshine)
+            page.Children.Add(Heading("Live & offline (Moonshine)"));
+            var gLocal = new Group();
+            var localRight = new StackPanel { Orientation = Orientation.Horizontal };
+            localAction.Margin = new Thickness(8, 0, 0, 0);
+            localRight.Children.Add(localModel);
+            localRight.Children.Add(localAction);
+            gLocal.Add(Group.Row("Local model", localHint, localRight));
+            gLocal.Add(Group.Row("Live words", liveWordsHint, liveWords));
+            gLocal.Add(Group.Row("Local only", K.Wrap("Keep everything on this PC and never send audio to Groq. English only; Taglish works best with Groq.", 12.5, K.Muted), localOnly));
+            page.Children.Add(gLocal);
+            localStatus.Margin = new Thickness(6, 6, 6, 0);
+            page.Children.Add(localStatus);
 
             // Dictionary
             page.Children.Add(Heading("Your dictionary"));
@@ -745,8 +768,51 @@ namespace Yappity
             key.TextChanged += delegate { Changed(); };
             vocab.TextChanged += delegate { Changed(); };
             fixes.TextChanged += delegate { Changed(); };
-            foreach (var p in new[] { mode, output, bubble, speech, cleanup, language, keep, style })
+            foreach (var p in new[] { mode, output, bubble, speech, cleanup, language, keep, style, liveWords })
                 p.Changed += delegate { Hints(); Changed(); };
+            localModel.Changed += delegate
+            {
+                Hints();
+                Changed();
+                if (localCts != null) { localCts.Cancel(); localCts = null; }
+                string id = localModel.Value;
+                if (string.IsNullOrEmpty(id))
+                {
+                    LocalStt.Unload();
+                    Native.TrimMemory();
+                    RefreshLocalUi();
+                }
+                else if (!LocalStt.IsDownloaded(id))
+                {
+                    StartLocalDownload(id);
+                }
+                else
+                {
+                    RefreshLocalUi();
+                }
+            };
+            localAction.Click += delegate
+            {
+                if (localCts != null)
+                {
+                    localCts.Cancel();
+                    return;
+                }
+                string id = localModel.Value;
+                if (!LocalStt.IsSupported(id)) return;
+                if (LocalStt.IsDownloaded(id))
+                {
+                    LocalStt.DeleteModel(id);
+                    RefreshLocalUi();
+                    localStatus.Text = LocalStt.DisplayName(id) + " was removed from your PC.";
+                    localStatus.Foreground = K.B(K.Muted);
+                }
+                else
+                {
+                    StartLocalDownload(id);
+                }
+            };
+            localOnly.Changed += delegate { Changed(); };
             theme.Changed += delegate
             {
                 saveTimer.Stop();
@@ -910,6 +976,8 @@ namespace Yappity
             themeHint.Text = theme.Selected.About;
             keepHint.Text = keep.Selected.About;
             styleHint.Text = style.Selected.About;
+            localHint.Text = localModel.Selected.About;
+            liveWordsHint.Text = liveWords.Selected.About;
         }
 
         void Usage()
@@ -942,6 +1010,10 @@ namespace Yappity
             theme.Value = s.Theme;
             keep.Value = s.KeepAudioDays.ToString();
             style.Value = s.Style;
+            localModel.Value = s.LocalModel;
+            liveWords.Value = s.LiveWords;
+            localOnly.IsOn = s.LocalOnly;
+            RefreshLocalUi();
             vocab.Text = app.Words.WordsText;
             fixes.Text = app.Words.FixesText;
             if (!StoreApp.IsPackaged)
@@ -975,6 +1047,9 @@ namespace Yappity
             int days;
             if (int.TryParse(keep.Value, out days)) s.KeepAudioDays = days;
             s.Style = style.Value;
+            s.LocalModel = localModel.Value;
+            s.LiveWords = liveWords.Value;
+            s.LocalOnly = localOnly.IsOn;
             app.ApplySettings();
             SaveWords();
             app.PruneAudio();
@@ -1050,6 +1125,92 @@ namespace Yappity
             }
             catch (FormatException e) { WordsStatus(e.Message, K.Danger); }
             catch (Exception e) { WordsStatus("Couldn't read that file: " + e.Message, K.Danger); }
+        }
+
+        public void FlushSave()
+        {
+            if (saveTimer.IsEnabled) { saveTimer.Stop(); Save(); }
+        }
+
+        public void CancelLocalDownload()
+        {
+            if (localCts != null) { localCts.Cancel(); localCts = null; }
+        }
+
+        void RefreshLocalUi()
+        {
+            string id = localModel.Value;
+            bool downloading = localCts != null;
+            bool supported = LocalStt.IsSupported(id);
+            bool ready = supported && LocalStt.IsDownloaded(id);
+            liveWords.IsEnabled = supported;
+            liveWords.Opacity = supported ? 1 : 0.5;
+            if (downloading)
+            {
+                localAction.Text = "Cancel";
+                localAction.Visibility = Visibility.Visible;
+            }
+            else if (!supported)
+            {
+                localAction.Visibility = Visibility.Collapsed;
+                localStatus.Text = "";
+            }
+            else if (ready)
+            {
+                localAction.Text = "Remove";
+                localAction.Visibility = Visibility.Visible;
+                localStatus.Text = LocalStt.DisplayName(id) + " is downloaded and ready in %APPDATA%\\Yappity\\models.";
+                localStatus.Foreground = K.B(K.Success);
+            }
+            else
+            {
+                localAction.Text = "Download";
+                localAction.Visibility = Visibility.Visible;
+                localStatus.Text = LocalStt.DisplayName(id) + " isn't downloaded yet. Click Download to get it.";
+                localStatus.Foreground = K.B(K.Muted);
+            }
+        }
+
+        async void StartLocalDownload(string id)
+        {
+            if (localCts != null) { localCts.Cancel(); }
+            var cts = new CancellationTokenSource();
+            localCts = cts;
+            RefreshLocalUi();
+            localStatus.Text = "Starting download...";
+            localStatus.Foreground = K.B(K.Muted);
+            try
+            {
+                await LocalStt.EnsureDownloaded(id, delegate(string msg)
+                {
+                    Dispatcher.BeginInvoke((Action)delegate
+                    {
+                        if (localCts == cts) { localStatus.Text = msg; localStatus.Foreground = K.B(K.Muted); }
+                    });
+                }, cts.Token);
+                if (localCts == cts) localCts = null;
+                RefreshLocalUi();
+            }
+            catch (OperationCanceledException)
+            {
+                if (localCts == cts)
+                {
+                    localCts = null;
+                    RefreshLocalUi();
+                    localStatus.Text = "Download cancelled.";
+                    localStatus.Foreground = K.B(K.Muted);
+                }
+            }
+            catch (Exception e)
+            {
+                if (localCts == cts)
+                {
+                    localCts = null;
+                    RefreshLocalUi();
+                    localStatus.Text = "Couldn't download: " + e.Message;
+                    localStatus.Foreground = K.B(K.Danger);
+                }
+            }
         }
 
         static void Open(string url)

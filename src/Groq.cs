@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -192,7 +193,9 @@ namespace Yappity
 
             var req = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "chat/completions");
             req.Content = new StringContent(Json.Serialize(payload), Encoding.UTF8, "application/json");
-            var json = await Send(req, apiKey, model).ConfigureAwait(false);
+            Dictionary<string, object> json;
+            using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+                json = await Send(req, apiKey, model, cts.Token).ConfigureAwait(false);
 
             string result = "";
             try
@@ -231,15 +234,25 @@ namespace Yappity
             form.Add(part);
         }
 
-        static async Task<Dictionary<string, object>> Send(HttpRequestMessage req, string apiKey, string model)
+        static Task<Dictionary<string, object>> Send(HttpRequestMessage req, string apiKey, string model)
         {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            return Send(req, apiKey, model, CancellationToken.None);
+        }
+
+        static async Task<Dictionary<string, object>> Send(HttpRequestMessage req, string apiKey, string model, CancellationToken ct)
+        {
+            string cleanKey = (apiKey ?? "").Trim();
+            if (cleanKey.Length == 0)
+                throw new GroqException("Add your Groq key in Settings first. It's free.", false);
+            try { req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey); }
+            catch (FormatException) { throw new GroqException("Groq says your key looks wrong. Check it in Settings.", false); }
+
             HttpResponseMessage res;
             try
             {
-                res = await Http.SendAsync(req).ConfigureAwait(false);
+                res = await Http.SendAsync(req, ct).ConfigureAwait(false);
             }
-            catch (TaskCanceledException)
+            catch (OperationCanceledException)
             {
                 throw new GroqException("Groq took too long. Check your internet and try again.", true);
             }
@@ -256,11 +269,19 @@ namespace Yappity
                     int.TryParse(left.FirstOrDefault(), out n))
                     lock (remaining) remaining[model] = n;
 
-                string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                string body;
+                try { body = await res.Content.ReadAsStringAsync().ConfigureAwait(false); }
+                catch (Exception) { throw new GroqException("Can't reach Groq. Check your internet.", true); }
+
                 if (res.IsSuccessStatusCode)
                 {
-                    var parsed = Json.Parse(body) as Dictionary<string, object>;
-                    return parsed ?? new Dictionary<string, object>();
+                    try
+                    {
+                        var parsed = Json.Parse(body) as Dictionary<string, object>;
+                        if (parsed != null) return parsed;
+                    }
+                    catch (Exception) { }
+                    throw new GroqException("Groq sent back something unexpected. Try again.", true);
                 }
 
                 int status = (int)res.StatusCode;

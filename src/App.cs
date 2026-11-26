@@ -28,14 +28,23 @@ namespace Yappity
         readonly Bubble overlay = new Bubble();
         readonly DispatcherTimer maxTimer = new DispatcherTimer();
         readonly DispatcherTimer trimTimer = new DispatcherTimer();
+        readonly Dispatcher uiDispatcher;
+        readonly HashSet<string> retrying = new HashSet<string>();
         readonly Icon idleIcon, recordingIcon, workingIcon;
         MainWindow window;
         DateTime startedAt;
+        LocalStt.StreamSession liveStream;
+        IntPtr liveTarget;
+        string liveTyped = "";
+        string pendingLive;
+        bool liveBusy;
+        bool liveTypingEnabled;
         int busy;      // transcriptions in flight
         int session;   // bumps on each key press so a stale release is ignored
 
         public App()
         {
+            uiDispatcher = Dispatcher.CurrentDispatcher;
             Settings = Store.LoadSettings();
             History = Store.LoadHistory();
             Words = WordBook.Load(Settings);
@@ -53,6 +62,15 @@ namespace Yappity
             UpdateTrayText();
 
             recorder.LevelChanged = overlay.PushLevel;
+            recorder.PcmChunk = delegate(byte[] pcm) { var st = liveStream; if (st != null) st.PushPcm(pcm); };
+            recorder.Error = delegate(string msg)
+            {
+                uiDispatcher.BeginInvoke((Action)delegate
+                {
+                    Discard();
+                    overlay.ShowMessage(msg, Bubble.Amber, 4000);
+                });
+            };
             maxTimer.Interval = TimeSpan.FromSeconds(MaxSeconds);
             maxTimer.Tick += delegate { maxTimer.Stop(); Finish(); };
 
@@ -77,7 +95,11 @@ namespace Yappity
                 // Hand unused memory back to Windows a few seconds after each yap, then
                 // every two minutes while Yappity just sits in the tray.
                 trimTimer.Stop();
-                if (!recorder.IsRecording && busy == 0 && window == null) Native.TrimMemory();
+                if (!recorder.IsRecording && busy == 0 && window == null)
+                {
+                    LocalStt.Unload();
+                    Native.TrimMemory();
+                }
                 trimTimer.Interval = TimeSpan.FromMinutes(2);
                 trimTimer.Start();
             };
@@ -117,6 +139,7 @@ namespace Yappity
             Store.SaveSettings(Settings);
             hook.Set(Settings.ShortcutVk, Settings.ShortcutMods, Settings.HoldMode);
             overlay.Position = Settings.Bubble ?? "top";
+            if (!LocalStt.IsSupported(Settings.LocalModel)) LocalStt.Unload();
             UpdateTrayText();
         }
 
@@ -177,9 +200,17 @@ namespace Yappity
         {
             if (recorder.IsRecording) return;
             session++;
-            if (string.IsNullOrEmpty(Settings.ApiKey))
+            bool hasKey = !string.IsNullOrEmpty(Settings.ApiKey);
+            bool hasLocal = LocalStt.IsDownloaded(Settings.LocalModel);
+            if (Settings.LocalOnly && !hasLocal)
             {
-                overlay.ShowMessage("Add your Groq key in Settings first. It's free.", Bubble.Amber, 2500);
+                overlay.ShowMessage("Download Moonshine in Settings to use Local only mode.", Bubble.Amber, 3000);
+                ShowWindow(true);
+                return;
+            }
+            if (!hasKey && !hasLocal)
+            {
+                overlay.ShowMessage("Add your Groq key in Settings first, or download Moonshine for offline use.", Bubble.Amber, 2800);
                 ShowWindow(true);
                 return;
             }
@@ -194,10 +225,51 @@ namespace Yappity
                 return;
             }
             startedAt = DateTime.UtcNow;
+            liveTarget = Native.GetForegroundWindow();
+            liveTyped = "";
+            pendingLive = null;
+            liveBusy = false;
+            liveTypingEnabled = hasLocal && Settings.LiveWords == "type" && Settings.Output != "history" && Paster.CanLiveType(liveTarget);
+            if (hasLocal)
+            {
+                int mySession = session;
+                liveStream = LocalStt.StartSession(Settings.LocalModel, delegate(string text) { OnLivePartial(mySession, text); });
+            }
+            else
+            {
+                liveStream = null;
+            }
             hook.Recording = true;
             maxTimer.Start();
             SetTray(recordingIcon);
             overlay.ShowListening();
+        }
+
+        void OnLivePartial(int mySession, string text)
+        {
+            uiDispatcher.BeginInvoke((Action)delegate
+            {
+                if (mySession != session || !recorder.IsRecording) return;
+                if (!liveTypingEnabled) { overlay.ShowLiveText(text); return; }
+                pendingLive = text;
+                if (!liveBusy) DrainLiveTyping(mySession);
+            });
+        }
+
+        async void DrainLiveTyping(int mySession)
+        {
+            liveBusy = true;
+            try
+            {
+                while (pendingLive != null && mySession == session && recorder.IsRecording)
+                {
+                    string next = pendingLive;
+                    pendingLive = null;
+                    string updated = await Paster.LiveUpdate(liveTarget, liveTyped, next);
+                    if (mySession == session && recorder.IsRecording) liveTyped = updated;
+                }
+            }
+            finally { liveBusy = false; }
         }
 
         // Throws the recording away (Esc, or the key was part of a normal shortcut).
@@ -208,6 +280,17 @@ namespace Yappity
             maxTimer.Stop();
             hook.Recording = false;
             recorder.Stop();
+            var st = liveStream;
+            liveStream = null;
+            if (st != null) st.FinishAsync(true);
+            if (liveTyped.Length > 0)
+            {
+                IntPtr tgt = liveTarget;
+                int count = liveTyped.Length;
+                liveTyped = "";
+                pendingLive = null;
+                var _ = Paster.ClearLive(tgt, count);
+            }
             overlay.HideNow();
             SetTray(busy > 0 ? workingIcon : idleIcon);
         }
@@ -223,27 +306,39 @@ namespace Yappity
             maxTimer.Stop();
             hook.Recording = false;
             byte[] pcm = recorder.Stop();
+            var st = liveStream;
+            liveStream = null;
+            IntPtr targetWnd = liveTarget;
+            string typedSoFar = liveTyped;
+            liveTyped = "";
+            pendingLive = null;
             double seconds = pcm.Length / (double)Recorder.BytesPerSecond;
 
             if (seconds < MinSeconds + 0.18)
             {
+                if (st != null) await st.FinishAsync(true);
+                if (typedSoFar.Length > 0) await Paster.ClearLive(targetWnd, typedSoFar.Length);
                 overlay.HideNow();
                 SetTray(busy > 0 ? workingIcon : idleIcon);
                 return;
             }
             if (Recorder.Peak(pcm) < SilencePeak)
             {
+                if (st != null) await st.FinishAsync(true);
+                if (typedSoFar.Length > 0) await Paster.ClearLive(targetWnd, typedSoFar.Length);
                 overlay.ShowMessage("Didn't hear anything. Is your mic on?", Bubble.Grey, 2200);
                 SetTray(busy > 0 ? workingIcon : idleIcon);
                 return;
             }
 
-            await Process(Recorder.ToWav(pcm), seconds, null, true);
+            await Process(Recorder.ToWav(pcm), seconds, null, true, st, typedSoFar, targetWnd);
         }
 
-        // Runs Whisper and cleanup. `existing` is set when retrying an entry from History.
+        // Runs transcription (Groq or local Moonshine fallback) and cleanup.
+        // `existing` is set when retrying an entry from History.
         // The recording is saved to disk first, so it survives even if Groq fails.
-        async Task Process(byte[] wav, double seconds, HistoryEntry existing, bool pasteIntoActiveWindow)
+        async Task Process(byte[] wav, double seconds, HistoryEntry existing, bool pasteIntoActiveWindow,
+            LocalStt.StreamSession liveSession, string liveTypedSoFar, IntPtr liveTargetWnd)
         {
             busy++;
             SetTray(workingIcon);
@@ -257,9 +352,49 @@ namespace Yappity
             catch (Exception e) { Store.Log("Couldn't save the recording: " + e.Message); }
             try
             {
-                string raw = await TranscribeAll(key, wav);
+                string localFinal = liveSession != null ? await liveSession.FinishAsync(false) : "";
+                bool hasLocal = LocalStt.IsDownloaded(Settings.LocalModel);
+                bool usedLocalFinal = false;
+                string raw;
+
+                if (Settings.LocalOnly || string.IsNullOrEmpty(key))
+                {
+                    if (!hasLocal)
+                        throw new GroqException(Settings.LocalOnly
+                            ? "Download Moonshine in Settings to use Local only mode."
+                            : "Add your Groq key in Settings first, or download Moonshine for offline use.", false);
+                    raw = !string.IsNullOrWhiteSpace(localFinal)
+                        ? localFinal
+                        : await Task.Run(delegate { return LocalStt.TranscribeWav(Settings.LocalModel, wav); });
+                    usedLocalFinal = true;
+                }
+                else
+                {
+                    string groqText = null;
+                    GroqException groqErr = null;
+                    try { groqText = await TranscribeAll(key, wav); }
+                    catch (GroqException e) { groqErr = e; }
+
+                    if (groqErr == null)
+                    {
+                        raw = groqText;
+                    }
+                    else
+                    {
+                        if (!hasLocal) throw groqErr;
+                        string fallback = !string.IsNullOrWhiteSpace(localFinal)
+                            ? localFinal
+                            : await Task.Run(delegate { return LocalStt.TranscribeWav(Settings.LocalModel, wav); });
+                        if (string.IsNullOrWhiteSpace(fallback)) throw groqErr;
+                        Store.Log("Groq failed (" + groqErr.Message + "), using Moonshine fallback.");
+                        raw = fallback;
+                        usedLocalFinal = true;
+                    }
+                }
+
                 if (IsNothing(raw, seconds))
                 {
+                    if (liveTypedSoFar.Length > 0) await Paster.ClearLive(liveTargetWnd, liveTypedSoFar.Length);
                     if (existing == null) DeleteFile(audio);
                     overlay.ShowMessage("Didn't catch any words there.", Bubble.Grey, 2000);
                     return;
@@ -268,7 +403,7 @@ namespace Yappity
 
                 string text = raw;
                 string cleanupModel = Groq.Find(Groq.CleanupModels, Settings.CleanupModel).Id;
-                if (cleanupModel.Length > 0 && Settings.Style != "raw")
+                if (!usedLocalFinal && cleanupModel.Length > 0 && Settings.Style != "raw")
                 {
                     overlay.ShowWorking("Tidying up");
                     text = await CleanupWithBackup(key, cleanupModel, raw);
@@ -297,8 +432,15 @@ namespace Yappity
                     overlay.ShowMessage("Done. It's in History now.", Bubble.Green, 1600);
                     return;
                 }
-                OutputResult result = await Paster.Deliver(text, Settings.Output);
-                if (result == OutputResult.Typed || result == OutputResult.Pasted)
+
+                bool focusMoved = false;
+                OutputResult result = liveTypedSoFar.Length > 0
+                    ? await Paster.ReplaceLive(liveTargetWnd, liveTypedSoFar.Length, text, Settings.Output, delegate(bool lost) { focusMoved = lost; })
+                    : await Paster.Deliver(text, Settings.Output);
+
+                if (focusMoved)
+                    overlay.ShowMessage("Focus moved. Clean text is in History.", Bubble.Amber, 3200);
+                else if (result == OutputResult.Typed || result == OutputResult.Pasted)
                     overlay.ShowMessage("Done", Bubble.Green, 1100);
                 else if (result == OutputResult.SavedOnly)
                     overlay.ShowMessage("Saved to History", Bubble.Green, 1400);
@@ -310,25 +452,14 @@ namespace Yappity
             catch (GroqException e)
             {
                 Store.Log("Transcription failed: " + e.Message);
-                if (entry == null)
-                {
-                    entry = new HistoryEntry();
-                    entry.Id = id;
-                    entry.TimeUtc = DateTime.UtcNow;
-                    entry.Seconds = seconds;
-                    History.Insert(0, entry);
-                }
-                entry.Failed = true;
-                entry.Error = e.Message;
-                entry.AudioFile = audio; // failed recordings are always kept so you can retry them
-                Store.SaveHistory(History);
-                RefreshWindow();
+                SaveFailedEntry(ref entry, id, seconds, audio, e.Message);
                 overlay.ShowMessage(e.Message + " The recording is saved in History.", Bubble.Amber, 5000);
             }
             catch (Exception e)
             {
                 Store.Log("Unexpected error: " + e);
-                overlay.ShowMessage("That broke: " + e.Message, Bubble.Amber, 5000);
+                SaveFailedEntry(ref entry, id, seconds, audio, e.Message);
+                overlay.ShowMessage("That broke: " + e.Message + " The recording is saved in History.", Bubble.Amber, 5000);
             }
             finally
             {
@@ -336,6 +467,23 @@ namespace Yappity
                 if (!recorder.IsRecording) SetTray(busy > 0 ? workingIcon : idleIcon);
                 ScheduleTrim();
             }
+        }
+
+        void SaveFailedEntry(ref HistoryEntry entry, string id, double seconds, string audio, string error)
+        {
+            if (entry == null)
+            {
+                entry = new HistoryEntry();
+                entry.Id = id;
+                entry.TimeUtc = DateTime.UtcNow;
+                entry.Seconds = seconds;
+                History.Insert(0, entry);
+            }
+            entry.Failed = true;
+            entry.Error = error;
+            entry.AudioFile = audio; // failed recordings are always kept so you can retry them
+            Store.SaveHistory(History);
+            RefreshWindow();
         }
 
         // Tries the chosen cleanup model, then one other model (each has its own
@@ -347,7 +495,11 @@ namespace Yappity
             foreach (string m in new[] { model, backup })
             {
                 try { return await Groq.Cleanup(key, m, raw, Settings.Style); }
-                catch (GroqException e) { Store.Log("Cleanup with " + m + " failed: " + e.Message); }
+                catch (GroqException e)
+                {
+                    Store.Log("Cleanup with " + m + " failed: " + e.Message);
+                    if (!e.CanRetry) break;
+                }
             }
             return raw;
         }
@@ -472,10 +624,25 @@ namespace Yappity
 
         public async void Retry(HistoryEntry entry)
         {
-            if (entry == null || string.IsNullOrEmpty(entry.AudioFile) || !File.Exists(entry.AudioFile)) return;
-            overlay.ShowWorking("Writing it down");
-            byte[] wav = File.ReadAllBytes(entry.AudioFile);
-            await Process(wav, entry.Seconds, entry, false);
+            if (entry == null || string.IsNullOrEmpty(entry.AudioFile) || !retrying.Add(entry.Id)) return;
+            try
+            {
+                byte[] wav;
+                try
+                {
+                    if (!File.Exists(entry.AudioFile)) throw new FileNotFoundException("Recording file is missing.");
+                    wav = File.ReadAllBytes(entry.AudioFile);
+                }
+                catch (Exception e)
+                {
+                    Store.Log("Retry read failed: " + e.Message);
+                    overlay.ShowMessage("Couldn't open that recording: " + e.Message, Bubble.Amber, 4000);
+                    return;
+                }
+                overlay.ShowWorking("Writing it down");
+                await Process(wav, entry.Seconds, entry, false, null, "", IntPtr.Zero);
+            }
+            finally { retrying.Remove(entry.Id); }
         }
 
         // ---- Window ----
@@ -503,6 +670,10 @@ namespace Yappity
             hook.Dispose();
             hook.Recording = false;
             if (recorder.IsRecording) recorder.Stop();
+            var st = liveStream;
+            liveStream = null;
+            if (st != null) st.FinishAsync(true);
+            LocalStt.Unload();
             tray.Visible = false;
             tray.Dispose();
             overlay.Close();

@@ -39,6 +39,12 @@ namespace Yappity
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr GetModuleHandle(string lpModuleName);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool SetDllDirectory(string lpPathName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr LoadLibrary(string lpFileName);
+
         // ---- Keyboard input (paste) ----
         public const uint INPUT_KEYBOARD = 1;
         public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -143,7 +149,7 @@ namespace Yappity
             GetWindowThreadProcessId(hwnd, out pid);
             if (pid == 0) return false;
             IntPtr proc = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
-            if (proc == IntPtr.Zero) return false;
+            if (proc == IntPtr.Zero) return Marshal.GetLastWin32Error() == 5; // ERROR_ACCESS_DENIED -> protected/elevated
             try { return IsProcessElevated(proc); }
             finally { CloseHandle(proc); }
         }

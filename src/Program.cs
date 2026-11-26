@@ -135,6 +135,7 @@ namespace Yappity
 
                 try
                 {
+                    Store.EnsureDir();
                     // WPF runs the message loop; the tray icon and keyboard hook live on the same thread.
                     var wpf = new System.Windows.Application();
                     wpf.ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;

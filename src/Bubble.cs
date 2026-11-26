@@ -43,6 +43,7 @@ namespace Yappity
         readonly StackPanel barPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 12, 0), Height = 22, VerticalAlignment = VerticalAlignment.Center };
         readonly StackPanel dots = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         readonly TextBlock label = new TextBlock();
+        readonly TextBlock live = new TextBlock();
         readonly DispatcherTimer frame = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         readonly DispatcherTimer hideTimer = new DispatcherTimer();
         Mode mode = Mode.Hidden;
@@ -66,7 +67,7 @@ namespace Yappity
             Focusable = false;
 
             pill.CornerRadius = new CornerRadius(25);
-            pill.Height = 50;
+            pill.MinHeight = 50;
             pill.Padding = new Thickness(6, 0, 20, 0);
             pill.Background = new SolidColorBrush(Color.FromArgb(242, 22, 22, 26));
             pill.BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
@@ -101,12 +102,28 @@ namespace Yappity
             label.VerticalAlignment = VerticalAlignment.Center;
             TextOptions.SetTextFormattingMode(label, TextFormattingMode.Display);
 
+            live.FontFamily = K.Font;
+            live.FontSize = 13;
+            live.Foreground = new SolidColorBrush(Color.FromRgb(210, 210, 220));
+            live.TextWrapping = TextWrapping.Wrap;
+            live.MaxWidth = 380;
+            live.Margin = new Thickness(0, 2, 0, 6);
+            live.Visibility = Visibility.Collapsed;
+            TextOptions.SetTextFormattingMode(live, TextFormattingMode.Display);
+
+            var top = new StackPanel { Orientation = Orientation.Horizontal, MinHeight = 48, VerticalAlignment = VerticalAlignment.Center };
+            top.Children.Add(status);
+            top.Children.Add(barPanel);
+            top.Children.Add(dots);
+            top.Children.Add(label);
+
+            var col = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            col.Children.Add(top);
+            col.Children.Add(live);
+
             var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Stretch };
             row.Children.Add(figure);
-            row.Children.Add(status);
-            row.Children.Add(barPanel);
-            row.Children.Add(dots);
-            row.Children.Add(label);
+            row.Children.Add(col);
             pill.Child = row;
             Content = pill;
 
@@ -140,8 +157,31 @@ namespace Yappity
             SetStatus(Red, false);
             barPanel.Visibility = Visibility.Visible;
             dots.Visibility = Visibility.Collapsed;
+            live.Visibility = Visibility.Collapsed;
+            live.Text = "";
             label.Text = "Yap away  0:00";
             Present(0);
+        }
+
+        public void ShowLiveText(string text)
+        {
+            if (mode != Mode.Listening) return;
+            string s = (text ?? "").Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Trim();
+            if (s.Length == 0)
+            {
+                live.Visibility = Visibility.Collapsed;
+                live.Text = "";
+                return;
+            }
+            if (s.Length > 140)
+            {
+                s = s.Substring(s.Length - 137);
+                int sp = s.IndexOf(' ');
+                if (sp > 0 && sp < 16) s = s.Substring(sp + 1);
+                s = "..." + s;
+            }
+            live.Text = s;
+            live.Visibility = Visibility.Visible;
         }
 
         public void ShowWorking(string text)
@@ -153,6 +193,8 @@ namespace Yappity
             SetStatus(Colors.Transparent, false);
             barPanel.Visibility = Visibility.Collapsed;
             dots.Visibility = Visibility.Visible;
+            live.Visibility = Visibility.Collapsed;
+            live.Text = "";
             label.Text = text;
             if (!wasWorking) Present(0);
         }
@@ -162,6 +204,8 @@ namespace Yappity
             mode = Mode.Message;
             barPanel.Visibility = Visibility.Collapsed;
             dots.Visibility = Visibility.Collapsed;
+            live.Visibility = Visibility.Collapsed;
+            live.Text = "";
             label.Text = text;
             if (color == Green) Loop("done", 150);
             else SetPose(color == Amber ? "oops" : "sleepy");

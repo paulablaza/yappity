@@ -27,6 +27,8 @@ namespace Yappity
 
         // Called on a background thread with the loudness (0..1) of each 100 ms chunk.
         public Action<float> LevelChanged;
+        public Action<byte[]> PcmChunk;
+        public Action<string> Error;
 
         public bool IsRecording { get { return handle != IntPtr.Zero; } }
 
@@ -50,6 +52,7 @@ namespace Yappity
             if (r != 0)
             {
                 signal.Dispose();
+                signal = null;
                 throw new InvalidOperationException(
                     "Could not open the microphone (error " + r + "). Check that a mic is plugged in and that " +
                     "Windows Settings > Privacy > Microphone allows desktop apps.");
@@ -57,26 +60,66 @@ namespace Yappity
             handle = h;
 
             headers = new IntPtr[BufferCount];
-            for (int i = 0; i < BufferCount; i++)
+            try
             {
-                var hdr = new Native.WAVEHDR();
-                hdr.lpData = Marshal.AllocHGlobal(BufferBytes);
-                hdr.dwBufferLength = BufferBytes;
-                IntPtr p = Marshal.AllocHGlobal(HeaderSize);
-                Marshal.StructureToPtr(hdr, p, false);
-                headers[i] = p;
-                Native.waveInPrepareHeader(handle, p, HeaderSize);
-                Native.waveInAddBuffer(handle, p, HeaderSize);
+                for (int i = 0; i < BufferCount; i++)
+                {
+                    var hdr = new Native.WAVEHDR();
+                    hdr.lpData = Marshal.AllocHGlobal(BufferBytes);
+                    hdr.dwBufferLength = BufferBytes;
+                    IntPtr p = Marshal.AllocHGlobal(HeaderSize);
+                    Marshal.StructureToPtr(hdr, p, false);
+                    headers[i] = p;
+                    int pr = Native.waveInPrepareHeader(handle, p, HeaderSize);
+                    if (pr != 0) throw new InvalidOperationException("Microphone setup failed (prepare error " + pr + ").");
+                    int ar = Native.waveInAddBuffer(handle, p, HeaderSize);
+                    if (ar != 0) throw new InvalidOperationException("Microphone setup failed (buffer error " + ar + ").");
+                }
+
+                pcm = new MemoryStream();
+                next = 0;
+                running = true;
+                int sr = Native.waveInStart(handle);
+                if (sr != 0) throw new InvalidOperationException("Microphone failed to start (error " + sr + ").");
+            }
+            catch (Exception)
+            {
+                running = false;
+                FreeBuffersOnAbort();
+                throw;
             }
 
-            pcm = new MemoryStream();
-            next = 0;
-            running = true;
             worker = new Thread(Loop);
             worker.IsBackground = true;
             worker.Name = "Yappity recorder";
             worker.Start();
-            Native.waveInStart(handle);
+        }
+
+        void FreeBuffersOnAbort()
+        {
+            if (handle != IntPtr.Zero)
+            {
+                try { Native.waveInReset(handle); } catch (Exception) { }
+                if (headers != null)
+                {
+                    foreach (IntPtr p in headers)
+                    {
+                        if (p == IntPtr.Zero) continue;
+                        int u = Native.waveInUnprepareHeader(handle, p, HeaderSize);
+                        if (u == 0)
+                        {
+                            var hdr = (Native.WAVEHDR)Marshal.PtrToStructure(p, typeof(Native.WAVEHDR));
+                            Marshal.FreeHGlobal(hdr.lpData);
+                            Marshal.FreeHGlobal(p);
+                        }
+                    }
+                }
+                Native.waveInClose(handle);
+                handle = IntPtr.Zero;
+            }
+            headers = null;
+            if (signal != null) { signal.Dispose(); signal = null; }
+            pcm = null;
         }
 
         void Loop()
@@ -94,6 +137,7 @@ namespace Yappity
         {
             lock (gate)
             {
+                if (headers == null || pcm == null) return;
                 for (int n = 0; n < BufferCount; n++)
                 {
                     IntPtr p = headers[next];
@@ -108,6 +152,8 @@ namespace Yappity
                         pcm.Write(chunk, 0, count);
                         var cb = LevelChanged;
                         if (cb != null) cb(Loudness(chunk, count));
+                        var pcb = PcmChunk;
+                        if (pcb != null) pcb(chunk);
                     }
 
                     if (requeue)
@@ -115,7 +161,14 @@ namespace Yappity
                         hdr.dwFlags &= ~Native.WHDR_DONE;
                         hdr.dwBytesRecorded = 0;
                         Marshal.StructureToPtr(hdr, p, false);
-                        Native.waveInAddBuffer(handle, p, HeaderSize);
+                        int ar = Native.waveInAddBuffer(handle, p, HeaderSize);
+                        if (ar != 0)
+                        {
+                            running = false;
+                            var err = Error;
+                            if (err != null) err("Microphone disconnected or stopped working (error " + ar + ").");
+                            break;
+                        }
                     }
                     next = (next + 1) % BufferCount;
                 }
@@ -137,15 +190,24 @@ namespace Yappity
 
             foreach (IntPtr p in headers)
             {
-                Native.waveInUnprepareHeader(handle, p, HeaderSize);
-                var hdr = (Native.WAVEHDR)Marshal.PtrToStructure(p, typeof(Native.WAVEHDR));
-                Marshal.FreeHGlobal(hdr.lpData);
-                Marshal.FreeHGlobal(p);
+                if (p == IntPtr.Zero) continue;
+                int u = Native.waveInUnprepareHeader(handle, p, HeaderSize);
+                if (u == 0)
+                {
+                    var hdr = (Native.WAVEHDR)Marshal.PtrToStructure(p, typeof(Native.WAVEHDR));
+                    Marshal.FreeHGlobal(hdr.lpData);
+                    Marshal.FreeHGlobal(p);
+                }
+                else
+                {
+                    Store.Log("waveInUnprepareHeader returned " + u);
+                }
             }
             Native.waveInClose(handle);
             handle = IntPtr.Zero;
             headers = null;
             signal.Dispose();
+            signal = null;
 
             byte[] result = pcm.ToArray();
             pcm = null;

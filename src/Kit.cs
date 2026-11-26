@@ -176,9 +176,14 @@ namespace Yappity
                 index = (index + 1) % seq.Length;
                 this.target.Source = seq[index];
             };
-            // Stop when the image leaves the screen so nothing animates in the background.
+            // Stop when the image leaves the screen or hides so nothing animates in the background.
             target.Unloaded += delegate { timer.Stop(); };
-            target.Loaded += delegate { if (seq.Length > 1) timer.Start(); };
+            target.Loaded += delegate { if (seq.Length > 1 && target.IsVisible) timer.Start(); };
+            target.IsVisibleChanged += delegate
+            {
+                if (target.IsVisible && target.IsLoaded && seq.Length > 1) timer.Start();
+                else timer.Stop();
+            };
         }
 
         // pingPong plays 0 1 2 3 2 1 so a wave or head tilt goes back and forth smoothly.
@@ -191,7 +196,8 @@ namespace Yappity
             index = 0;
             target.Source = seq[0];
             timer.Interval = TimeSpan.FromMilliseconds(ms);
-            timer.Start();
+            if (target.IsLoaded && target.IsVisible) timer.Start();
+            else timer.Stop();
         }
 
         public void Still(string name)

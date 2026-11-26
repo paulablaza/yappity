@@ -50,7 +50,7 @@ namespace Yappity
                 k.SetValue("NoModify", 1, RegistryValueKind.DWord);
                 k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             }
-            if (Store.StartsWithWindows) Store.StartsWithWindows = true; // points the Run entry at the new place
+            if (Store.StartsWithWindows) Store.SetStartupPath(InstalledExe); // points the Run entry at the new place
         }
 
         // Starts the installed copy once this one has quit, so the two never run together.

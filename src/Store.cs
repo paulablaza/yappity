@@ -24,6 +24,9 @@ namespace Yappity
 
         public string Theme { get; set; }         // "system", "light" or "dark"
         public int KeepAudioDays { get; set; }    // how long recordings stay in History, 0 = delete after it works
+        public string LocalModel { get; set; }    // "", "tiny" or "small" (Moonshine local STT)
+        public string LiveWords { get; set; }     // "bubble" (default) or "type"
+        public bool LocalOnly { get; set; }       // true = keep everything on this PC, never call Groq
 
         public Settings()
         {
@@ -39,6 +42,9 @@ namespace Yappity
             CleanupModel = Groq.CleanupModels[0].Id;
             Language = "";
             Vocabulary = "";
+            LocalModel = "";
+            LiveWords = "bubble";
+            LocalOnly = false;
         }
 
         [ScriptIgnore]
@@ -109,14 +115,12 @@ namespace Yappity
 
         public static bool IsPortable { get { return !Dir.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("YAPPITY_HOME")); } }
         public static readonly string AudioDir = Path.Combine(Dir, "recordings");
+        public static readonly string ModelsDir = Path.Combine(Dir, "models");
         static readonly string SettingsFile = Path.Combine(Dir, "settings.json");
         static readonly string HistoryFile = Path.Combine(Dir, "history.json");
         static readonly string LogFile = Path.Combine(Dir, "log.txt");
 
-        static Store()
-        {
-            Directory.CreateDirectory(Dir);
-        }
+        public static void EnsureDir() { Directory.CreateDirectory(Dir); }
 
         public static Settings LoadSettings()
         {
@@ -129,14 +133,22 @@ namespace Yappity
             return new Settings();
         }
 
-        public static void SaveSettings(Settings s) { WriteAtomic(SettingsFile, Json.Serialize(s)); }
+        public static void SaveSettings(Settings s)
+        {
+            try { WriteAtomic(SettingsFile, Json.Serialize(s)); }
+            catch (Exception e) { Log("Couldn't save settings: " + e.Message); }
+        }
 
         public static List<HistoryEntry> LoadHistory()
         {
             try
             {
                 if (File.Exists(HistoryFile))
-                    return Json.Deserialize<List<HistoryEntry>>(File.ReadAllText(HistoryFile)) ?? new List<HistoryEntry>();
+                {
+                    var list = Json.Deserialize<List<HistoryEntry>>(File.ReadAllText(HistoryFile)) ?? new List<HistoryEntry>();
+                    list.RemoveAll(delegate(HistoryEntry e) { return e == null; });
+                    return list;
+                }
             }
             catch (Exception e) { Log("History unreadable, starting fresh: " + e.Message); }
             return new List<HistoryEntry>();
@@ -149,7 +161,8 @@ namespace Yappity
                 DeleteAudio(items[items.Count - 1]);
                 items.RemoveAt(items.Count - 1);
             }
-            WriteAtomic(HistoryFile, Json.Serialize(items));
+            try { WriteAtomic(HistoryFile, Json.Serialize(items)); }
+            catch (Exception e) { Log("Couldn't save history: " + e.Message); }
         }
 
         public static string SaveAudio(string id, byte[] wav)
@@ -171,6 +184,7 @@ namespace Yappity
         {
             try
             {
+                Directory.CreateDirectory(Dir);
                 if (File.Exists(LogFile) && new FileInfo(LogFile).Length > 512 * 1024) File.Delete(LogFile);
                 File.AppendAllText(LogFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message + Environment.NewLine);
             }
@@ -179,10 +193,24 @@ namespace Yappity
 
         internal static void WriteAtomic(string path, string content)
         {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             string tmp = path + ".tmp";
-            File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(tmp, path, null);
-            else File.Move(tmp, path);
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.WriteAllText(tmp, content, new UTF8Encoding(false));
+                    if (File.Exists(path)) File.Replace(tmp, path, null);
+                    else File.Move(tmp, path);
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt >= 2) throw;
+                    System.Threading.Thread.Sleep(40);
+                }
+            }
         }
 
         // ---- Start with Windows ----
@@ -203,6 +231,12 @@ namespace Yappity
                     else if (k.GetValue("Yappity") != null) k.DeleteValue("Yappity");
                 }
             }
+        }
+
+        public static void SetStartupPath(string exePath)
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                k.SetValue("Yappity", "\"" + exePath + "\"");
         }
     }
 }

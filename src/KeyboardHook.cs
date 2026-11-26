@@ -29,6 +29,7 @@ namespace Yappity
 
         bool held;
         bool tapPending;                         // toggle mode with a lone modifier key
+        bool altGrCtrl;                          // synthetic Left Ctrl sent before Right Alt on AltGr layouts
         int swallowUpVk = -1;
         IntPtr hook = IntPtr.Zero;
         Native.LowLevelKeyboardProc proc;        // kept in a field so it is not garbage collected
@@ -53,6 +54,7 @@ namespace Yappity
             HoldMode = holdMode;
             held = false;
             tapPending = false;
+            altGrCtrl = false;
         }
 
         // The next shortcut the user presses is handed to `done` as (vk, mods),
@@ -81,6 +83,15 @@ namespace Yappity
         {
             bool down = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
             bool up = msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP;
+
+            if (IsAltGrCtrl(vk, scanCode))
+            {
+                if (down) altGrCtrl = true;
+                else if (up) altGrCtrl = false;
+            }
+            else if (vk == 0xA2 && up) altGrCtrl = false;
+
+            if (held && vk != Vk && !Down(Vk)) { held = false; tapPending = false; }
 
             if (up && vk == swallowUpVk) { swallowUpVk = -1; return true; }
 
@@ -161,10 +172,11 @@ namespace Yappity
         static bool Down(int vk) { return (Native.GetAsyncKeyState(vk) & 0x8000) != 0; }
 
         // Modifiers held right now, not counting the key itself when it is one.
-        static int CurrentMods(int self)
+        int CurrentMods(int self)
         {
             int m = 0;
-            if (Down(0x11) && Family(self) != ModCtrl) m |= ModCtrl;
+            bool skipAltGrCtrl = self == 0xA5 && altGrCtrl && !Down(0xA3);
+            if (Down(0x11) && Family(self) != ModCtrl && !skipAltGrCtrl) m |= ModCtrl;
             if (Down(0x10) && Family(self) != ModShift) m |= ModShift;
             if (Down(0x12) && Family(self) != ModAlt) m |= ModAlt;
             if ((Down(0x5B) || Down(0x5C)) && Family(self) != ModWin) m |= ModWin;

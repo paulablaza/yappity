@@ -9,7 +9,7 @@ $csc = Join-Path $fw 'csc.exe'
 if (-not (Test-Path $csc)) { throw ".NET Framework 4.x compiler not found at $csc" }
 
 $wpf = Join-Path $fw 'WPF'
-$refs = 'System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Net.Http.dll,System.Web.Extensions.dll,System.Security.dll,System.Xaml.dll,PresentationCore.dll,PresentationFramework.dll,WindowsBase.dll'
+$refs = 'System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Net.Http.dll,System.Web.Extensions.dll,System.Security.dll,System.IO.Compression.dll,System.IO.Compression.FileSystem.dll,System.Xaml.dll,PresentationCore.dll,PresentationFramework.dll,WindowsBase.dll'
 $sources = Get-ChildItem src -Filter *.cs | ForEach-Object { $_.FullName }
 New-Item -ItemType Directory -Force bin | Out-Null
 
