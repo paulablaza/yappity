@@ -128,7 +128,7 @@ namespace Yappity
             string first = await TranscribeOnce(apiKey, model, wav, language, cleanVocab, true, "0", CancellationToken.None).ConfigureAwait(false);
 
             double speechSeconds = SpeechSeconds(wav);
-            bool looped = HasRepetitionLoop(first, activePrompt);
+            bool looped = HasRepetitionLoop(first, cleanVocab);
             bool suspect = looped || LooksTruncated(first, speechSeconds, language);
             if (!suspect) return first;
 
@@ -142,16 +142,46 @@ namespace Yappity
                 using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
                 {
                     string unprompted = await TranscribeOnce(apiKey, model, wav, language, "", false, retryTemp, cts.Token).ConfigureAwait(false);
-                    if (string.IsNullOrWhiteSpace(unprompted) || HasRepetitionLoop(unprompted, activePrompt))
-                        return first;
-                    // When the first output looped, always prefer the clean unprompted retry even if the loop made first longer.
-                    if (looped) return unprompted;
-                    if (CountWords(unprompted) > CountWords(first) * 1.25 || unprompted.Length > first.Length * 1.25)
-                        return unprompted;
+                    return ChooseBetterTranscript(first, unprompted, cleanVocab, speechSeconds, language);
                 }
             }
             catch (GroqException) { }
             return first;
+        }
+
+        internal static string ChooseBetterTranscript(string first, string retry, string dictPrompt, double speechSeconds, string language)
+        {
+            if (string.IsNullOrWhiteSpace(retry) || HasRepetitionLoop(retry, dictPrompt))
+                return first;
+            if (HasRepetitionLoop(first, dictPrompt))
+            {
+                if (LooksTruncated(retry, speechSeconds, language))
+                    return first;
+                string delooped = CollapseLoops(first);
+                int firstRealWords = CountWords(delooped);
+                int retryWords = CountWords(retry);
+                if (firstRealWords >= 15 && retryWords < 3)
+                    return first;
+                return retryWords >= firstRealWords ? retry : first;
+            }
+            if (CountWords(retry) > CountWords(first) * 1.25 || retry.Length > first.Length * 1.25)
+                return retry;
+            return first;
+        }
+
+        internal static string CollapseLoops(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return text;
+            string s = text.Trim();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                string next = System.Text.RegularExpressions.Regex.Replace(s,
+                    @"\b([A-Za-z0-9]+(?:[\s,.-]+[A-Za-z0-9]+){0,3})(?:[\s,.-]+\1\b){2,}",
+                    "$1", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (next == s) break;
+                s = next;
+            }
+            return s;
         }
 
         static double SpeechSeconds(byte[] wav)
@@ -274,10 +304,9 @@ namespace Yappity
                 counts[w] = c + 1;
             }
 
-            // Prompt token echoing: 3+ times consecutively anywhere, or 3+ times inside the last 100 chars.
+            // Dictionary prompt tokens repeated 3+ times consecutively anywhere.
             if (!string.IsNullOrWhiteSpace(prompt))
             {
-                string ptail = s.Length > 100 ? s.Substring(s.Length - 100) : s;
                 foreach (string rawTok in prompt.Split(new[] { ',', ' ', '\t', '\r', '\n', '.' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     if (rawTok.Length < 4) continue;
@@ -285,10 +314,6 @@ namespace Yappity
                     if (System.Text.RegularExpressions.Regex.IsMatch(s,
                         @"\b" + esc + @"(?:[\s,.-]+\b" + esc + @"\b){2,}",
                         System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                        return true;
-                    if (System.Text.RegularExpressions.Regex.Matches(ptail,
-                        @"\b" + esc + @"\b",
-                        System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count >= 3)
                         return true;
                 }
             }
