@@ -91,9 +91,19 @@ namespace Yappity
             }
             else if (vk == 0xA2 && up) altGrCtrl = false;
 
-            if (held && !(vk == Vk && up) && !Down(Vk)) { held = false; tapPending = false; }
+            if (held && IsModifier(Vk) && !(vk == Vk && up) && !Down(Vk)) { held = false; tapPending = false; }
 
-            if (up && vk == swallowUpVk) { swallowUpVk = -1; return true; }
+            if (up && vk == swallowUpVk)
+            {
+                swallowUpVk = -1;
+                if (vk == Vk && held)
+                {
+                    held = false;
+                    if (HoldMode) Raise(Released);
+                    else if (tapPending) { tapPending = false; Raise(Toggled); }
+                }
+                return true;
+            }
 
             if (capture != null) return HandleCapture(vk, down, up);
 
