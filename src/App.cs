@@ -126,16 +126,20 @@ namespace Yappity
             hook.Install();
 
             PruneAudio();
+            LocalStt.BusyChanged += delegate { uiDispatcher.BeginInvoke((Action)NotifyStateChanged); };
             trimTimer.Interval = TimeSpan.FromSeconds(4);
             trimTimer.Tick += delegate
             {
                 // Hand unused memory back to Windows a few seconds after each yap, then
                 // every two minutes while Yappity just sits in the tray.
                 trimTimer.Stop();
-                if (!IsRecordingOrSwitching() && busy == 0 && window == null)
+                if (!IsRecordingOrSwitching() && busy == 0 && !LocalStt.IsBusy && window == null)
                 {
-                    LocalStt.Unload();
-                    Native.TrimMemory();
+                    System.Threading.Tasks.Task.Run(delegate
+                    {
+                        LocalStt.Unload();
+                        Native.TrimMemory();
+                    });
                 }
                 trimTimer.Interval = TimeSpan.FromMinutes(2);
                 trimTimer.Start();
@@ -274,7 +278,8 @@ namespace Yappity
             Store.SaveSettings(Settings);
             hook.Set(Settings.ShortcutVk, Settings.ShortcutMods, Settings.HoldMode);
             overlay.Position = Settings.Bubble ?? "top";
-            if (!LocalStt.IsSupported(Settings.LocalModel)) LocalStt.Unload();
+            if (!LocalStt.IsSupported(Settings.LocalModel) && !LocalStt.IsBusy)
+                System.Threading.Tasks.Task.Run(delegate { LocalStt.Unload(); });
             UpdateTrayText();
         }
 

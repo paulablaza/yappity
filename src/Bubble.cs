@@ -348,6 +348,7 @@ namespace Yappity
         public void ShowWorking(string text)
         {
             bool wasWorking = mode == Mode.Working;
+            bool wasHidden = mode == Mode.Hidden;
             mode = Mode.Working;
             figureMove.BeginAnimation(TranslateTransform.YProperty, null);
             if (text.StartsWith("Tidying")) Loop("tidy", 150); else Loop("type", 115);
@@ -356,8 +357,8 @@ namespace Yappity
             dots.Visibility = Visibility.Visible;
             note.Visibility = Visibility.Collapsed;
             note.Text = "";
-            // Keep actual live words visible while finalizing, but drop transient hints.
-            if (!hasLiveWords) ClearLivePanel();
+            // Keep actual live words visible while finalizing an active session, never carry over from Hidden.
+            if (wasHidden || !hasLiveWords) ClearLivePanel();
             label.Text = text;
             if (!wasWorking) Present(0);
         }
@@ -394,12 +395,14 @@ namespace Yappity
         {
             if (mode == Mode.Hidden) return;
             mode = Mode.Hidden;
+            hasLiveWords = false;
+            showingHint = false;
             dragging = false;
             dragMonitor = null;
             if (pill.IsMouseCaptured) pill.ReleaseMouseCapture();
             hideTimer.Stop();
             var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(180));
-            fade.Completed += delegate { if (mode == Mode.Hidden) { Hide(); frame.Stop(); } };
+            fade.Completed += delegate { if (mode == Mode.Hidden) { ClearLivePanel(); Hide(); frame.Stop(); } };
             root.BeginAnimation(OpacityProperty, fade);
             K.To(pillScale, ScaleTransform.ScaleXProperty, 0.92, 180, K.Out);
             K.To(pillScale, ScaleTransform.ScaleYProperty, 0.92, 180, K.Out);

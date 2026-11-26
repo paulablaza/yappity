@@ -723,6 +723,7 @@ namespace Yappity
         CancellationTokenSource localCts;
         string downloadingId;
         DateTime downloadStartedUtc;
+        bool localModelBusy;
         int shortcutVk, shortcutMods;
         bool capturing, loading;
 
@@ -1539,7 +1540,7 @@ namespace Yappity
 
         void WireModelRow(ModelRow row)
         {
-            row.PrimaryBtn.Click += delegate
+            row.PrimaryBtn.Click += async delegate
             {
                 if (downloadingId == row.Id && localCts != null)
                 {
@@ -1550,7 +1551,7 @@ namespace Yappity
                 }
                 if (LocalStt.IsDownloaded(row.Id))
                 {
-                    if (app.IsBusyOrRecording)
+                    if (app.IsBusyOrRecording || localModelBusy)
                     {
                         SetLocalStatus("Finish recording before changing local models.", K.Muted);
                         return;
@@ -1563,33 +1564,57 @@ namespace Yappity
                             app.Settings.LocalOnly = false;
                             localOnly.IsOn = false;
                         }
-                        LocalStt.Unload();
-                        Native.TrimMemory();
+                        app.ApplySettings();
+                        localModelBusy = true;
+                        RefreshCleanupVisibility();
+                        RefreshLocalUi();
+                        try
+                        {
+                            await System.Threading.Tasks.Task.Run(delegate { LocalStt.Unload(); });
+                            Native.TrimMemory();
+                        }
+                        finally
+                        {
+                            localModelBusy = false;
+                            RefreshLocalUi();
+                        }
                     }
                     else
                     {
                         app.Settings.LocalModel = row.Id;
+                        app.ApplySettings();
+                        RefreshCleanupVisibility();
+                        RefreshLocalUi();
                     }
-                    app.ApplySettings();
-                    RefreshCleanupVisibility();
-                    RefreshLocalUi();
                 }
                 else
                 {
                     StartLocalDownload(row.Id);
                 }
             };
-            row.RemoveBtn.Click += delegate
+            row.RemoveBtn.Click += async delegate
             {
                 if (!LocalStt.IsDownloaded(row.Id)) return;
-                if (app.IsBusyOrRecording)
+                if (app.IsBusyOrRecording || localModelBusy)
                 {
                     SetLocalStatus("Finish recording before removing a local model.", K.Muted);
                     return;
                 }
+                localModelBusy = true;
+                RefreshLocalUi();
                 long freed;
-                try { freed = LocalStt.DeleteModel(row.Id); }
-                catch (Exception e) { SetLocalStatus(e.Message, K.Danger); return; }
+                try
+                {
+                    freed = await System.Threading.Tasks.Task.Run(delegate { return LocalStt.DeleteModel(row.Id); });
+                }
+                catch (Exception e)
+                {
+                    localModelBusy = false;
+                    RefreshLocalUi();
+                    SetLocalStatus(e.Message, K.Danger);
+                    return;
+                }
+                localModelBusy = false;
                 if (app.Settings.LocalModel == row.Id)
                 {
                     string other = row.Id == "tiny" ? "small" : "tiny";
@@ -1639,7 +1664,7 @@ namespace Yappity
             bool otherDownloading = localCts != null && downloadingId != row.Id;
             bool ready = LocalStt.IsDownloaded(row.Id);
             bool active = ready && app.Settings.LocalModel == row.Id;
-            bool sttBusy = app.IsBusyOrRecording;
+            bool sttBusy = app.IsBusyOrRecording || localModelBusy;
             string ram = row.Id == "tiny" ? "~120 MB RAM" : "~400 MB RAM";
             string lead = row.Id == "tiny" ? "Fast English live words & offline backup" : "More accurate English live words & offline backup";
 
@@ -1714,13 +1739,20 @@ namespace Yappity
                     app.Settings.LocalOnly = localOnly.IsOn;
                     app.ApplySettings();
                     if (row != null) row.SetProgress(0, null, K.Muted);
+                    // Track activeOps before RefreshLocalUi so Turn off/Remove stay disabled while loading in background.
+                    var warmTask = LocalStt.WarmUpAsync(id, delegate { return app.Settings.LocalModel == id; });
                     RefreshLocalUi();
                     RefreshCleanupVisibility();
-                    SetLocalStatus(LocalStt.DisplayName(id) + " is installed and ready.", K.Success);
-                    // Pre-warm Moonshine in background so first live-word yap responds immediately; trimTimer unloads if idle.
-                    var ignored = System.Threading.Tasks.Task.Run(delegate { LocalStt.EnsureLoaded(id); }).ContinueWith(delegate
+                    SetLocalStatus(LocalStt.DisplayName(id) + " is installed and loading...", K.Muted);
+                    var ignored = warmTask.ContinueWith(delegate
                     {
-                        Dispatcher.BeginInvoke((Action)delegate { app.ScheduleTrimPublic(); });
+                        Dispatcher.BeginInvoke((Action)delegate
+                        {
+                            RefreshLocalUi();
+                            if (LocalStt.IsDownloaded(id) && app.Settings.LocalModel == id)
+                                SetLocalStatus(LocalStt.DisplayName(id) + " is installed and ready.", K.Success);
+                            app.ScheduleTrimPublic();
+                        });
                     });
                 }
             }

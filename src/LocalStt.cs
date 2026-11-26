@@ -163,7 +163,15 @@ namespace Yappity
             return null;
         }
 
+        public static event Action BusyChanged;
+
         public static bool IsBusy { get { return Interlocked.CompareExchange(ref activeOps, 0, 0) > 0; } }
+
+        static void NotifyBusyChanged()
+        {
+            var handler = BusyChanged;
+            if (handler != null) handler();
+        }
 
         public static bool IsRuntimeReady()
         {
@@ -512,34 +520,64 @@ namespace Yappity
                 LastError = DisplayName(id) + " isn't downloaded yet.";
                 return false;
             }
-            lock (Gate)
+            Interlocked.Increment(ref activeOps);
+            NotifyBusyChanged();
+            try
             {
-                if (transcriber >= 0 && loadedId == id) return true;
-                UnloadLocked();
-                try
+                lock (Gate)
                 {
-                    EnsureDlls();
-                    byte[] pathBytes = Encoding.UTF8.GetBytes(ModelDir(id) + "\0");
-                    uint arch = id == "small" ? ArchSmallStreaming : ArchTinyStreaming;
-                    int h = moonshine_load_transcriber_from_files(pathBytes, arch, IntPtr.Zero, 0, HeaderVersion);
-                    if (h < 0)
+                    if (transcriber >= 0 && loadedId == id) return true;
+                    UnloadLocked();
+                    try
                     {
-                        LastError = "Moonshine failed to load " + id + " (error " + h + ").";
-                        Store.Log(LastError);
+                        EnsureDlls();
+                        byte[] pathBytes = Encoding.UTF8.GetBytes(ModelDir(id) + "\0");
+                        uint arch = id == "small" ? ArchSmallStreaming : ArchTinyStreaming;
+                        int h = moonshine_load_transcriber_from_files(pathBytes, arch, IntPtr.Zero, 0, HeaderVersion);
+                        if (h < 0)
+                        {
+                            LastError = "Moonshine failed to load " + id + " (error " + h + ").";
+                            Store.Log(LastError);
+                            return false;
+                        }
+                        transcriber = h;
+                        loadedId = id;
+                        LastError = null;
+                        return true;
+                    }
+                    catch (Exception e)
+                    {
+                        LastError = e.Message;
+                        Store.Log("Moonshine load failed: " + e.Message);
                         return false;
                     }
-                    transcriber = h;
-                    loadedId = id;
-                    LastError = null;
-                    return true;
-                }
-                catch (Exception e)
-                {
-                    LastError = e.Message;
-                    Store.Log("Moonshine load failed: " + e.Message);
-                    return false;
                 }
             }
+            finally
+            {
+                Interlocked.Decrement(ref activeOps);
+                NotifyBusyChanged();
+            }
+        }
+
+        // Tracks activeOps before spawning background load so UI controls stay disabled without blocking on lock(Gate).
+        public static Task WarmUpAsync(string id, Func<bool> stillWanted)
+        {
+            Interlocked.Increment(ref activeOps);
+            NotifyBusyChanged();
+            return Task.Run(delegate
+            {
+                try
+                {
+                    if (stillWanted != null && !stillWanted()) return;
+                    if (IsDownloaded(id)) EnsureLoaded(id);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref activeOps);
+                    NotifyBusyChanged();
+                }
+            });
         }
 
         public static void Unload()
