@@ -22,6 +22,13 @@ namespace Yappity
             public UpdateInfo(string version, string url) { Version = version; Url = url; }
         }
 
+        internal sealed class CheckResult
+        {
+            public readonly bool Responded;
+            public readonly UpdateInfo Update;
+            public CheckResult(bool responded, UpdateInfo update) { Responded = responded; Update = update; }
+        }
+
         static readonly HttpClient Http = CreateHttp();
 
         static HttpClient CreateHttp()
@@ -79,12 +86,9 @@ namespace Yappity
             return (DateTime.UtcNow - lastUtc).TotalHours >= 24;
         }
 
-        public static async Task<UpdateInfo> CheckIfDueAsync(Settings s)
+        // Performs only the network check (never mutates Settings or writes disk off the UI thread).
+        public static async Task<CheckResult> FetchLatestAsync(UpdateInfo cached)
         {
-            if (!ShouldCheck(s)) return CachedUpdate(s);
-            s.LastUpdateCheckUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-            Store.SaveSettings(s);
-
             try
             {
                 using (var res = await Http.GetAsync(LatestApiUrl).ConfigureAwait(false))
@@ -92,37 +96,27 @@ namespace Yappity
                     if (!res.IsSuccessStatusCode)
                     {
                         Store.Log("Update check returned HTTP " + (int)res.StatusCode);
-                        return CachedUpdate(s);
+                        return new CheckResult(false, cached);
                     }
                     string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
                     var obj = Json.Parse(body) as Dictionary<string, object>;
-                    if (obj == null) return CachedUpdate(s);
+                    if (obj == null) return new CheckResult(false, cached);
                     object draftObj, preObj;
-                    if (obj.TryGetValue("draft", out draftObj) && draftObj is bool && (bool)draftObj) return CachedUpdate(s);
-                    if (obj.TryGetValue("prerelease", out preObj) && preObj is bool && (bool)preObj) return CachedUpdate(s);
+                    if (obj.TryGetValue("draft", out draftObj) && draftObj is bool && (bool)draftObj) return new CheckResult(false, cached);
+                    if (obj.TryGetValue("prerelease", out preObj) && preObj is bool && (bool)preObj) return new CheckResult(false, cached);
 
                     object tagObj, urlObj;
                     string tag = obj.TryGetValue("tag_name", out tagObj) && tagObj != null ? CleanTag(tagObj.ToString()) : "";
                     string html = obj.TryGetValue("html_url", out urlObj) && urlObj != null ? urlObj.ToString().Trim() : "";
                     if (!html.StartsWith(AllowedUrlPrefix, StringComparison.OrdinalIgnoreCase)) html = ReleasesUrl;
 
-                    if (IsNewer(tag, App.Version))
-                    {
-                        s.LatestKnownVersion = tag;
-                        s.LatestKnownUrl = html;
-                        Store.SaveSettings(s);
-                        return new UpdateInfo(tag, html);
-                    }
-                    s.LatestKnownVersion = "";
-                    s.LatestKnownUrl = "";
-                    Store.SaveSettings(s);
-                    return null;
+                    return new CheckResult(true, IsNewer(tag, App.Version) ? new UpdateInfo(tag, html) : null);
                 }
             }
             catch (Exception e)
             {
                 Store.Log("Update check failed: " + e.Message);
-                return CachedUpdate(s);
+                return new CheckResult(false, cached);
             }
         }
     }

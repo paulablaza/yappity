@@ -122,11 +122,11 @@ namespace Yappity
             overlay.Position = Settings.Bubble ?? "top";
             hook.Pressed += Begin;
             hook.Released += Finish;
-            hook.Toggled += delegate { if (recorder.IsRecording) Finish(); else Begin(); };
+            hook.Toggled += delegate { if (IsRecordingOrSwitching()) Finish(); else Begin(); };
             hook.Interrupted += Discard;
             hook.Cancelled += delegate
             {
-                if (!recorder.IsRecording) return;
+                if (!IsRecordingOrSwitching()) return;
                 Discard();
                 overlay.ShowMessage("Cancelled", Bubble.Grey, 900);
             };
@@ -139,7 +139,7 @@ namespace Yappity
                 // Hand unused memory back to Windows a few seconds after each yap, then
                 // every two minutes while Yappity just sits in the tray.
                 trimTimer.Stop();
-                if (!recorder.IsRecording && busy == 0 && window == null)
+                if (!IsRecordingOrSwitching() && busy == 0 && window == null)
                 {
                     LocalStt.Unload();
                     Native.TrimMemory();
@@ -173,10 +173,39 @@ namespace Yappity
         public async Task RefreshUpdateAsync()
         {
             if (StoreApp.IsPackaged) return;
-            var info = await Updater.CheckIfDueAsync(Settings);
+            if (!Updater.ShouldCheck(Settings))
+            {
+                AvailableUpdate = Updater.CachedUpdate(Settings);
+                BuildTrayMenu();
+                if (window != null) window.RefreshUpdateNotice();
+                return;
+            }
+            Settings.LastUpdateCheckUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+            var cached = Updater.CachedUpdate(Settings);
+            Store.SaveSettings(Settings);
+
+            var result = await Updater.FetchLatestAsync(cached).ConfigureAwait(false);
             var ignored = uiDispatcher.BeginInvoke((Action)delegate
             {
-                AvailableUpdate = info;
+                if (result.Responded)
+                {
+                    if (result.Update != null)
+                    {
+                        Settings.LatestKnownVersion = result.Update.Version;
+                        Settings.LatestKnownUrl = result.Update.Url;
+                    }
+                    else
+                    {
+                        Settings.LatestKnownVersion = "";
+                        Settings.LatestKnownUrl = "";
+                    }
+                    Store.SaveSettings(Settings);
+                    AvailableUpdate = result.Update;
+                }
+                else
+                {
+                    AvailableUpdate = Updater.CachedUpdate(Settings);
+                }
                 BuildTrayMenu();
                 if (window != null) window.RefreshUpdateNotice();
             });
@@ -482,7 +511,11 @@ namespace Yappity
                 {
                     AppendCarriedPcm(prev);
                 }
-                lock (micGate) { micSwitching = false; }
+                lock (micGate)
+                {
+                    micSwitching = false;
+                    micSwitchTask = Task.CompletedTask;
+                }
                 return;
             }
 
@@ -490,7 +523,11 @@ namespace Yappity
 
             if (chosenName == null)
             {
-                lock (micGate) { micSwitching = false; }
+                lock (micGate)
+                {
+                    micSwitching = false;
+                    micSwitchTask = Task.CompletedTask;
+                }
                 await AbortOrSalvageRecording(null, "Couldn't switch to a backup microphone.", Bubble.Amber);
                 return;
             }
@@ -511,6 +548,12 @@ namespace Yappity
             if (chunk == null || chunk.Length == 0) return;
             if (carriedPcm == null) carriedPcm = new MemoryStream();
             carriedPcm.Write(chunk, 0, chunk.Length);
+        }
+
+        bool IsRecordingOrSwitching()
+        {
+            if (recorder.IsRecording || starting) return true;
+            lock (micGate) { return micSwitching; }
         }
 
         async void Begin()

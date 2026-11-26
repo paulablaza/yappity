@@ -48,6 +48,8 @@ namespace Yappity
         FrameworkElement step1, step2, step3;
         int currentStep = 1;
         bool capturing;
+        Action<string> attachedState;
+        Action<string, string> attachedCompleted;
 
         public int CurrentStep { get { return currentStep; } }
 
@@ -389,7 +391,7 @@ namespace Yappity
 
         void AttachTestYap()
         {
-            app.TestYapState = delegate(string state)
+            attachedState = delegate(string state)
             {
                 if (state == "listening")
                 {
@@ -417,7 +419,7 @@ namespace Yappity
                     yapStatus.Foreground = K.B(K.Muted);
                 }
             };
-            app.TestYapCompleted = delegate(string text, string error)
+            attachedCompleted = delegate(string text, string error)
             {
                 if (!string.IsNullOrEmpty(error))
                 {
@@ -432,12 +434,16 @@ namespace Yappity
                     yapStatus.Foreground = K.B(K.Success);
                 }
             };
+            app.TestYapState = attachedState;
+            app.TestYapCompleted = attachedCompleted;
         }
 
         void DetachTestYap()
         {
-            app.TestYapCompleted = null;
-            app.TestYapState = null;
+            if (object.ReferenceEquals(app.TestYapCompleted, attachedCompleted)) app.TestYapCompleted = null;
+            if (object.ReferenceEquals(app.TestYapState, attachedState)) app.TestYapState = null;
+            attachedCompleted = null;
+            attachedState = null;
         }
 
         public void Cleanup()
