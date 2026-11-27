@@ -126,6 +126,8 @@ namespace Yappity
             await DownloadGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
+                if (!Environment.Is64BitProcess)
+                    throw new InvalidOperationException("Parakeet requires 64-bit Windows.");
                 Directory.CreateDirectory(Store.ModelsDir);
                 CleanupStaleTempDirs();
                 bool needRuntime = !IsRuntimeReady();
@@ -191,6 +193,7 @@ namespace Yappity
                     if (!HasRuntimeDlls(tmp))
                         throw new InvalidOperationException("The sherpa-onnx runtime package was missing required DLLs.");
                     File.WriteAllText(Path.Combine(tmp, ".ready"), "2.0.3");
+                    UnloadForce();
                     ReplaceDir(tmp, RuntimeDir);
                 }, ct).ConfigureAwait(false);
             }
@@ -238,6 +241,7 @@ namespace Yappity
                         DeleteDir(sub);
 
                     File.WriteAllText(Path.Combine(tmp, ".ready"), "1");
+                    UnloadForce();
                     ReplaceDir(tmp, ModelDir);
                 }, ct).ConfigureAwait(false);
             }
@@ -261,7 +265,8 @@ namespace Yappity
             };
             using (var p = Process.Start(psi))
             {
-                string err = p.StandardError.ReadToEnd();
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                var errTask = p.StandardError.ReadToEndAsync();
                 while (!p.WaitForExit(150))
                 {
                     if (ct.IsCancellationRequested)
@@ -270,6 +275,13 @@ namespace Yappity
                         ct.ThrowIfCancellationRequested();
                     }
                 }
+                string err = "";
+                try
+                {
+                    if (errTask.Wait(3000)) err = errTask.Result;
+                    outTask.Wait(1000);
+                }
+                catch (Exception) { }
                 if (p.ExitCode != 0)
                     throw new InvalidOperationException("Could not unpack Parakeet archive: " + (err ?? "").Trim());
             }
@@ -292,22 +304,32 @@ namespace Yappity
                 byte[] buf = new byte[65536];
                 long got = 0;
                 long lastReport = -1;
+                using (ct.Register(delegate { try { res.Dispose(); } catch (Exception) { } }))
                 using (var src = await res.Content.ReadAsStreamAsync().ConfigureAwait(false))
                 using (var dst = File.Create(destPath))
                 using (var sha = SHA256.Create())
                 {
-                    int n;
-                    while ((n = await src.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
+                    try
                     {
-                        await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
-                        sha.TransformBlock(buf, 0, n, null, 0);
-                        got += n;
-                        if (progress != null && (got - lastReport >= 262144 || got == total))
+                        int n;
+                        while ((n = await src.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
                         {
-                            lastReport = got;
-                            progress(got, total);
+                            await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
+                            sha.TransformBlock(buf, 0, n, null, 0);
+                            got += n;
+                            if (progress != null && (got - lastReport >= 262144 || got == total))
+                            {
+                                lastReport = got;
+                                progress(got, total);
+                            }
                         }
                     }
+                    catch (Exception)
+                    {
+                        if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+                        throw;
+                    }
+                    ct.ThrowIfCancellationRequested();
                     sha.TransformFinalBlock(buf, 0, 0);
                     if (expectedSize > 0 && got != expectedSize)
                         throw new InvalidOperationException("Downloaded file size did not match (" + Path.GetFileName(destPath) + ").");
@@ -332,30 +354,36 @@ namespace Yappity
 
         public static long DeleteModel()
         {
-            lock (Gate)
-            {
-                if (activeOps > 0 || deleting)
-                    throw new InvalidOperationException("Finish recording before removing Parakeet.");
-                deleting = true;
-                StopWorkerLocked();
-            }
-            NotifyBusyChanged();
+            if (!DownloadGate.Wait(0))
+                throw new InvalidOperationException("Wait for Parakeet download to finish before removing it.");
             try
             {
-                long freed = DirBytes(ModelDir);
-                DeleteDir(ModelDir);
-                if (!StoreApp.IsPackaged && !HasRuntimeDlls(BundledRuntimeDir))
+                lock (Gate)
                 {
-                    freed += DirBytes(RuntimeDir);
-                    DeleteDir(RuntimeDir);
+                    if (activeOps > 0 || deleting)
+                        throw new InvalidOperationException("Finish recording before removing Parakeet.");
+                    deleting = true;
+                    StopWorkerLocked();
                 }
-                return freed;
-            }
-            finally
-            {
-                lock (Gate) { deleting = false; }
                 NotifyBusyChanged();
+                try
+                {
+                    long freed = DirBytes(ModelDir);
+                    DeleteDir(ModelDir);
+                    if (!StoreApp.IsPackaged && !HasRuntimeDlls(BundledRuntimeDir))
+                    {
+                        freed += DirBytes(RuntimeDir);
+                        DeleteDir(RuntimeDir);
+                    }
+                    return freed;
+                }
+                finally
+                {
+                    lock (Gate) { deleting = false; }
+                    NotifyBusyChanged();
+                }
             }
+            finally { DownloadGate.Release(); }
         }
 
         static void CleanupStaleTempDirs()
@@ -417,25 +445,46 @@ namespace Yappity
                 File.WriteAllBytes(tempWav, wav);
                 lock (Gate)
                 {
-                    EnsureWorkerLocked();
-                    workerIn.WriteLine(tempWav);
-                    workerIn.Flush();
-
-                    string line = ReadLineWithTimeout(workerOut, 60000);
-                    if (line == null)
+                    for (int attempt = 0; attempt < 2; attempt++)
                     {
-                        StopWorkerLocked();
-                        throw new InvalidOperationException("Parakeet worker stopped unexpectedly.");
+                        bool wasWarm = workerProc != null && !workerProc.HasExited;
+                        EnsureWorkerLocked();
+                        string line;
+                        bool timedOut;
+                        try
+                        {
+                            workerIn.WriteLine(tempWav);
+                            workerIn.Flush();
+                            line = ReadLineWithTimeout(workerOut, 60000, out timedOut);
+                        }
+                        catch (IOException)
+                        {
+                            StopWorkerLocked();
+                            if (wasWarm && attempt == 0) continue;
+                            throw new InvalidOperationException("Parakeet worker pipe broke.");
+                        }
+                        if (timedOut)
+                        {
+                            StopWorkerLocked();
+                            throw new InvalidOperationException("Parakeet worker timed out.");
+                        }
+                        if (line == null)
+                        {
+                            StopWorkerLocked();
+                            if (wasWarm && attempt == 0) continue;
+                            throw new InvalidOperationException("Parakeet worker stopped unexpectedly.");
+                        }
+                        if (line.StartsWith("OK:", StringComparison.Ordinal))
+                        {
+                            string b64 = line.Substring(3);
+                            LastError = null;
+                            return b64.Length == 0 ? "" : Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+                        }
+                        string err = line.StartsWith("ERR:", StringComparison.Ordinal) ? line.Substring(4) : line;
+                        LastError = err;
+                        throw new InvalidOperationException(err);
                     }
-                    if (line.StartsWith("OK:", StringComparison.Ordinal))
-                    {
-                        string b64 = line.Substring(3);
-                        LastError = null;
-                        return b64.Length == 0 ? "" : Encoding.UTF8.GetString(Convert.FromBase64String(b64));
-                    }
-                    string err = line.StartsWith("ERR:", StringComparison.Ordinal) ? line.Substring(4) : line;
-                    LastError = err;
-                    throw new InvalidOperationException(err);
+                    throw new InvalidOperationException("Parakeet worker stopped unexpectedly.");
                 }
             }
             catch (Exception e)
@@ -482,24 +531,41 @@ namespace Yappity
                 StandardErrorEncoding = Encoding.UTF8,
             };
             var p = Process.Start(psi);
+            var stderrBuf = new StringBuilder();
+            p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data == null) return;
+                lock (stderrBuf)
+                {
+                    if (stderrBuf.Length < 4096)
+                    {
+                        if (stderrBuf.Length > 0) stderrBuf.AppendLine();
+                        stderrBuf.Append(e.Data);
+                    }
+                }
+            };
+            p.BeginErrorReadLine();
             var wIn = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
             var wOut = p.StandardOutput;
 
-            string ready = ReadLineWithTimeout(wOut, 30000);
+            bool timedOut;
+            string ready = ReadLineWithTimeout(wOut, 30000, out timedOut);
             if (ready != "READY")
             {
                 string errDetail = ready;
-                try
-                {
-                    if (string.IsNullOrEmpty(errDetail)) errDetail = p.StandardError.ReadToEnd();
-                }
-                catch (Exception) { }
+                try { wIn.Dispose(); } catch (Exception) { }
                 try { if (!p.HasExited) p.Kill(); } catch (Exception) { }
-                p.Dispose();
+                try { p.WaitForExit(1000); } catch (Exception) { }
+                try { p.Dispose(); } catch (Exception) { }
+                if (string.IsNullOrEmpty(errDetail))
+                {
+                    lock (stderrBuf) { errDetail = stderrBuf.ToString(); }
+                }
                 if (!string.IsNullOrEmpty(errDetail) && errDetail.StartsWith("ERR:", StringComparison.Ordinal))
                     errDetail = errDetail.Substring(4);
+                string fallback = timedOut ? "Parakeet worker timed out while starting." : "Could not start Parakeet worker.";
                 throw new InvalidOperationException(string.IsNullOrWhiteSpace(errDetail)
-                    ? "Could not start Parakeet worker."
+                    ? fallback
                     : errDetail.Trim());
             }
 
@@ -534,12 +600,25 @@ namespace Yappity
             }
         }
 
-        static string ReadLineWithTimeout(StreamReader reader, int timeoutMs)
+        static string ReadLineWithTimeout(StreamReader reader, int timeoutMs, out bool timedOut)
         {
+            timedOut = false;
             var task = reader.ReadLineAsync();
-            if (!task.Wait(timeoutMs))
-                return null;
-            return task.Result;
+            try
+            {
+                if (!task.Wait(timeoutMs))
+                {
+                    timedOut = true;
+                    task.ContinueWith(delegate(Task<string> t) { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                    return null;
+                }
+                return task.GetAwaiter().GetResult();
+            }
+            catch (AggregateException ae)
+            {
+                if (ae.InnerException != null) throw ae.InnerException;
+                throw;
+            }
         }
 
         // ---- Child-process worker entry point (`Yappity.exe --parakeet-worker`) ----
@@ -675,6 +754,7 @@ namespace Yappity
             if (wav == null || wav.Length <= 44) return new float[0];
             int dataOffset = 44;
             int dataLength = wav.Length - 44;
+            int audioFormat = 1;
             int channels = 1;
             int bitsPerSample = 16;
 
@@ -687,9 +767,10 @@ namespace Yappity
                     string chunkId = Encoding.ASCII.GetString(wav, pos, 4);
                     int chunkSize = BitConverter.ToInt32(wav, pos + 4);
                     if (chunkSize < 0) break;
-                    int next = pos + 8 + chunkSize + (chunkSize & 1);
+                    long next = (long)pos + 8 + chunkSize + (chunkSize & 1);
                     if (chunkId == "fmt " && pos + 24 <= wav.Length)
                     {
+                        audioFormat = BitConverter.ToInt16(wav, pos + 8);
                         channels = Math.Max(1, (int)BitConverter.ToInt16(wav, pos + 10));
                         sampleRate = BitConverter.ToInt32(wav, pos + 12);
                         bitsPerSample = BitConverter.ToInt16(wav, pos + 22);
@@ -700,12 +781,14 @@ namespace Yappity
                         dataLength = Math.Min(chunkSize, wav.Length - dataOffset);
                         break;
                     }
-                    pos = next;
+                    if (next <= pos || next > wav.Length) break;
+                    pos = (int)next;
                 }
             }
 
-            if (bitsPerSample != 16 || dataLength < 2)
+            if (audioFormat != 1 || bitsPerSample != 16 || dataLength < 2)
                 throw new InvalidOperationException("Unsupported WAV format (expected 16-bit PCM).");
+            if (sampleRate <= 0) sampleRate = Recorder.SampleRate;
 
             int frameBytes = 2 * channels;
             int frames = dataLength / frameBytes;
