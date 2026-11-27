@@ -11,6 +11,11 @@ namespace Yappity
         [STAThread]
         static int Main(string[] args)
         {
+            // Isolated child worker for Parakeet (sherpa-onnx) so onnxruntime.dll never collides with Moonshine.
+            if (args.Length >= 1 && args[0] == "--parakeet-worker")
+                return ParakeetStt.RunWorker();
+            if (args.Length >= 3 && args[0] == "--parakeet-test")
+                return TestParakeet(args[1], args[2]);
             // Developer commands, used by build.ps1 and the test script.
             if (args.Length >= 2 && args[0] == "--write-icon")
             {
@@ -188,11 +193,22 @@ namespace Yappity
                 if (!int.TryParse(Environment.GetEnvironmentVariable("YAPPITY_CHUNK_SECONDS"), out chunk)) chunk = 600;
                 int parts = 0;
                 var words = WordBook.Load(s);
-                string raw = App.TranscribeLong(key, speechModel, wav, lang, words.ToPrompt(), chunk,
-                    delegate(int part, int total) { parts = total; }).GetAwaiter().GetResult();
+                string raw;
+                if (speechModel == ParakeetStt.ModelId)
+                {
+                    if (!ParakeetStt.IsDownloaded())
+                        ParakeetStt.EnsureDownloaded(null, CancellationToken.None).GetAwaiter().GetResult();
+                    raw = ParakeetStt.TranscribeWav(wav);
+                    ParakeetStt.UnloadForce();
+                }
+                else
+                {
+                    raw = App.TranscribeLong(key, speechModel, wav, lang, words.ToPrompt(), chunk,
+                        delegate(int part, int total) { parts = total; }).GetAwaiter().GetResult();
+                }
                 long whisperMs = sw.ElapsedMilliseconds;
                 sw.Restart();
-                string clean = words.Apply(cleanModel.Length > 0 ? Groq.Cleanup(key, cleanModel, raw).GetAwaiter().GetResult() : raw);
+                string clean = words.Apply(speechModel != ParakeetStt.ModelId && cleanModel.Length > 0 ? Groq.Cleanup(key, cleanModel, raw).GetAwaiter().GetResult() : raw);
                 long cleanupMs = sw.ElapsedMilliseconds;
                 File.WriteAllText(outPath,
                     speechModel + " + " + cleanModel + "  (parts: " + Math.Max(1, parts) + ")" + Environment.NewLine + "RAW (" + whisperMs + " ms): " + raw + Environment.NewLine +
@@ -254,6 +270,49 @@ namespace Yappity
             var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
             png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
             using (var f = File.Create(path)) png.Save(f);
+        }
+
+        // Yappity.exe --parakeet-test input.wav output.txt
+        static int TestParakeet(string wavPath, string outPath)
+        {
+            try
+            {
+                Store.EnsureDir();
+                var sb = new StringBuilder();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                if (!ParakeetStt.IsDownloaded())
+                {
+                    int lastPct = -1;
+                    ParakeetStt.EnsureDownloaded(delegate(string msg, int pct)
+                    {
+                        if (pct >= lastPct + 20 || pct == 100)
+                        {
+                            lastPct = pct;
+                            sb.AppendLine("DL " + pct + "%: " + msg);
+                        }
+                    }, CancellationToken.None).GetAwaiter().GetResult();
+                    sb.AppendLine("DOWNLOAD_MS: " + sw.ElapsedMilliseconds);
+                }
+                byte[] wav = File.ReadAllBytes(wavPath);
+                sw.Restart();
+                string first = ParakeetStt.TranscribeWav(wav);
+                long coldMs = sw.ElapsedMilliseconds;
+                sw.Restart();
+                string second = ParakeetStt.TranscribeWav(wav);
+                long warmMs = sw.ElapsedMilliseconds;
+                ParakeetStt.UnloadForce();
+                sb.AppendLine("COLD_MS: " + coldMs);
+                sb.AppendLine("WARM_MS: " + warmMs);
+                sb.AppendLine("TEXT: " + first);
+                sb.AppendLine("MATCH: " + (first == second));
+                File.WriteAllText(outPath, sb.ToString(), Encoding.UTF8);
+                return 0;
+            }
+            catch (Exception e)
+            {
+                File.WriteAllText(outPath, "ERROR: " + e.Message + Environment.NewLine + e.StackTrace + Environment.NewLine, Encoding.UTF8);
+                return 1;
+            }
         }
 
         // Yappity.exe --record-test seconds output.wav

@@ -245,7 +245,7 @@ namespace Yappity
             {
                 stepTitle.Text = "Try a test yap";
                 mascotLoop.Play("dance", 170, false);
-                bool ready = !string.IsNullOrEmpty(app.Settings.ApiKey) || LocalStt.IsDownloaded(app.Settings.LocalModel);
+                bool ready = !string.IsNullOrEmpty(app.Settings.ApiKey) || LocalStt.IsDownloaded(app.Settings.LocalModel) || ParakeetStt.IsDownloaded() || app.Settings.SpeechModel == ParakeetStt.ModelId;
                 step3Body.Text = ready
                     ? app.HowTo() + " Say a quick sentence and watch it show up below."
                     : "You haven't added a Groq key yet. Go back to Step 1 to add one, or click Done and set it up in Settings later.";
@@ -294,7 +294,7 @@ namespace Yappity
                     ShowStep(2);
                     return;
                 }
-                if (LocalStt.IsDownloaded(app.Settings.LocalModel))
+                if (LocalStt.IsDownloaded(app.Settings.LocalModel) || ParakeetStt.IsDownloaded() || app.Settings.SpeechModel == ParakeetStt.ModelId)
                 {
                     ShowStep(2);
                     return;
@@ -316,7 +316,7 @@ namespace Yappity
             Cleanup();
             app.Settings.SetupCompleted = true;
             app.ApplySettings();
-            bool openSettings = string.IsNullOrEmpty(app.Settings.ApiKey) && !LocalStt.IsDownloaded(app.Settings.LocalModel);
+            bool openSettings = string.IsNullOrEmpty(app.Settings.ApiKey) && !LocalStt.IsDownloaded(app.Settings.LocalModel) && !ParakeetStt.IsDownloaded() && app.Settings.SpeechModel != ParakeetStt.ModelId;
             onFinish(openSettings);
         }
 

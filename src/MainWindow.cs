@@ -689,8 +689,10 @@ namespace Yappity
         readonly Picker addMic = new Picker();
         readonly Toggle liveWords = new Toggle();
         readonly Toggle localOnly = new Toggle();
+        readonly Toggle autoFallback = new Toggle();
         readonly Border noModelAlert = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 11, 14, 11), Margin = new Thickness(0, 0, 0, 10), Visibility = Visibility.Collapsed };
         readonly PillButton installTinyAlert = new PillButton("Install Tiny", true);
+        readonly ModelRow parakeetRow = new ModelRow(ParakeetStt.ModelId, "Parakeet 110M (offline, English)", false);
         readonly ModelRow tinyRow = new ModelRow("tiny", "Tiny", true);
         readonly ModelRow smallRow = new ModelRow("small", "Small", false);
         readonly TextBlock localStatus = K.Wrap("", 12.5, K.Muted);
@@ -838,6 +840,8 @@ namespace Yappity
             page.Children.Add(Heading("Models"));
             var g2 = new Group();
             g2.Add(Group.Row("Speech to text", speechHint, speech));
+            g2.Add(parakeetRow.Root);
+            g2.Add(Group.Row("Auto-fallback", K.Wrap("If Groq fails, automatically use Parakeet locally with a small note. If Parakeet fails, fall back to Groq.", 12.5, K.Muted), autoFallback));
             g2.Add(Group.Row("Language", languageHint, language));
             var styleBlock = new StackPanel();
             styleBlock.Children.Add(Group.Row("Style", styleHint, style));
@@ -995,8 +999,19 @@ namespace Yappity
             saveTimer.Tick += delegate { saveTimer.Stop(); Save(); };
             key.TextChanged += delegate { Changed(); };
             fixes.TextChanged += delegate { Changed(); };
-            foreach (var p in new[] { mode, output, speech, cleanup, language, keep, style })
+            foreach (var p in new[] { mode, output, cleanup, language, keep, style })
                 p.Changed += delegate { Hints(); RefreshCleanupVisibility(); Changed(); };
+            speech.Changed += delegate
+            {
+                Hints();
+                RefreshCleanupVisibility();
+                RefreshLocalUi();
+                Usage();
+                Changed();
+                if (!loading && speech.Value == ParakeetStt.ModelId && !ParakeetStt.IsDownloaded() && localCts == null)
+                    StartLocalDownload(ParakeetStt.ModelId);
+            };
+            autoFallback.Changed += delegate { Changed(); };
             bubble.Changed += delegate
             {
                 app.ResetBubbleSpots();
@@ -1022,6 +1037,7 @@ namespace Yappity
                 }
                 RefreshAddMicChoices();
             };
+            WireParakeetRow();
             WireModelRow(tinyRow);
             WireModelRow(smallRow);
             app.StateChanged += OnAppStateChanged;
@@ -1239,6 +1255,11 @@ namespace Yappity
 
         void Usage()
         {
+            if (speech.Value == ParakeetStt.ModelId)
+            {
+                usage.Text = "Parakeet runs locally on your PC with no daily limit. Groq Whisper stays ready for Taglish and fallback.";
+                return;
+            }
             int a = Groq.Remaining(speech.Value);
             int b = cleanup.Value.Length > 0 ? Groq.Remaining(cleanup.Value) : -1;
             if (a < 0 && b < 0)
@@ -1255,7 +1276,7 @@ namespace Yappity
             loading = true;
             var s = app.Settings;
             if (welcomeCard != null)
-                welcomeCard.Visibility = string.IsNullOrEmpty(s.ApiKey) ? Visibility.Visible : Visibility.Collapsed;
+                welcomeCard.Visibility = (string.IsNullOrEmpty(s.ApiKey) && s.SpeechModel != ParakeetStt.ModelId && !ParakeetStt.IsDownloaded()) ? Visibility.Visible : Visibility.Collapsed;
             key.Text = s.ApiKey;
             shortcutVk = s.ShortcutVk;
             shortcutMods = s.ShortcutMods;
@@ -1271,6 +1292,7 @@ namespace Yappity
             style.Value = s.Style;
             liveWords.IsOn = !string.Equals(s.LiveWords, "off", StringComparison.OrdinalIgnoreCase);
             localOnly.IsOn = s.LocalOnly;
+            autoFallback.IsOn = s.AutoFallback;
             sounds.IsOn = s.Sounds;
             RefreshCleanupVisibility();
             RebuildAppStyles();
@@ -1315,6 +1337,7 @@ namespace Yappity
             s.Style = style.Value;
             s.LiveWords = liveWords.IsOn ? "bubble" : "off";
             s.LocalOnly = localOnly.IsOn;
+            s.AutoFallback = autoFallback.IsOn;
             s.Sounds = sounds.IsOn;
             app.ApplySettings();
             SaveWords();
@@ -1523,9 +1546,77 @@ namespace Yappity
 
         ModelRow RowFor(string id)
         {
+            if (id == ParakeetStt.ModelId) return parakeetRow;
             if (id == "tiny") return tinyRow;
             if (id == "small") return smallRow;
             return null;
+        }
+
+        void WireParakeetRow()
+        {
+            parakeetRow.PrimaryBtn.Click += delegate
+            {
+                if (downloadingId == ParakeetStt.ModelId && localCts != null)
+                {
+                    if ((DateTime.UtcNow - downloadStartedUtc).TotalMilliseconds < 500) return;
+                    localCts.Cancel();
+                    return;
+                }
+                if (ParakeetStt.IsDownloaded())
+                {
+                    if (app.IsBusyOrRecording || localModelBusy)
+                    {
+                        SetLocalStatus("Finish recording before changing speech models.", K.Muted);
+                        return;
+                    }
+                    bool active = speech.Value == ParakeetStt.ModelId;
+                    speech.Value = active ? Groq.SpeechModels[0].Id : ParakeetStt.ModelId;
+                    app.Settings.SpeechModel = speech.Value;
+                    app.ApplySettings();
+                    Hints();
+                    Usage();
+                    RefreshLocalUi();
+                }
+                else
+                {
+                    StartLocalDownload(ParakeetStt.ModelId);
+                }
+            };
+            parakeetRow.RemoveBtn.Click += async delegate
+            {
+                if (!ParakeetStt.IsDownloaded()) return;
+                if (app.IsBusyOrRecording || localModelBusy)
+                {
+                    SetLocalStatus("Finish recording before removing Parakeet.", K.Muted);
+                    return;
+                }
+                localModelBusy = true;
+                RefreshLocalUi();
+                long freed;
+                try
+                {
+                    freed = await System.Threading.Tasks.Task.Run(delegate { return ParakeetStt.DeleteModel(); });
+                }
+                catch (Exception e)
+                {
+                    localModelBusy = false;
+                    RefreshLocalUi();
+                    SetLocalStatus(e.Message, K.Danger);
+                    return;
+                }
+                localModelBusy = false;
+                if (app.Settings.SpeechModel == ParakeetStt.ModelId)
+                {
+                    app.Settings.SpeechModel = Groq.SpeechModels[0].Id;
+                    speech.Value = app.Settings.SpeechModel;
+                }
+                app.ApplySettings(false);
+                Hints();
+                Usage();
+                RefreshCleanupVisibility();
+                RefreshLocalUi();
+                SetLocalStatus("Parakeet removed" + (freed > 0 ? " (freed " + LocalStt.FormatSize(freed) + ")." : "."), K.Muted);
+            };
         }
 
         void OnAppStateChanged()
@@ -1651,12 +1742,62 @@ namespace Yappity
         {
             bool anyInstalled = LocalStt.IsDownloaded("tiny") || LocalStt.IsDownloaded("small");
             bool busy = localCts != null;
-            bool warnMissing = (liveWords.IsOn || localOnly.IsOn) && !anyInstalled && !busy;
+            bool warnMissing = (liveWords.IsOn || (localOnly.IsOn && !ParakeetStt.IsDownloaded())) && !anyInstalled && !busy;
             noModelAlert.Visibility = warnMissing ? Visibility.Visible : Visibility.Collapsed;
             installTinyAlert.Text = "Install Tiny (" + LocalStt.FormatSize(LocalStt.DownloadBytes("tiny")) + ")";
 
+            RefreshParakeetRow();
             RefreshModelRow(tinyRow, anyInstalled);
             RefreshModelRow(smallRow, anyInstalled);
+        }
+
+        void RefreshParakeetRow()
+        {
+            bool downloading = downloadingId == ParakeetStt.ModelId && localCts != null;
+            bool otherDownloading = localCts != null && downloadingId != ParakeetStt.ModelId;
+            bool ready = ParakeetStt.IsDownloaded();
+            bool active = speech.Value == ParakeetStt.ModelId;
+            bool sttBusy = app.IsBusyOrRecording || localModelBusy;
+
+            if (ready)
+            {
+                string disk = LocalStt.FormatSize(ParakeetStt.InstalledBytes());
+                parakeetRow.Info.Text = "Offline push-to-talk (English only) \u00B7 " + disk + " on disk \u00B7 Auto-fallback ready";
+                parakeetRow.StateBadgeText.Text = active ? "Active" : "Installed";
+                parakeetRow.StateBadge.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                string dl = LocalStt.FormatSize(ParakeetStt.DownloadBytes());
+                parakeetRow.Info.Text = "Offline push-to-talk (English only) \u00B7 " + dl + " download \u00B7 Also backs up Groq offline";
+                parakeetRow.StateBadge.Visibility = Visibility.Collapsed;
+            }
+
+            if (!downloading) parakeetRow.SetProgress(0, null, K.Muted);
+
+            if (downloading)
+            {
+                parakeetRow.PrimaryBtn.Primary = false;
+                parakeetRow.PrimaryBtn.Text = "Cancel";
+                parakeetRow.PrimaryBtn.IsEnabled = true;
+                parakeetRow.RemoveBtn.Visibility = Visibility.Collapsed;
+            }
+            else if (ready)
+            {
+                parakeetRow.PrimaryBtn.Primary = false;
+                parakeetRow.PrimaryBtn.Text = active ? "Use Groq" : "Use";
+                parakeetRow.PrimaryBtn.IsEnabled = !otherDownloading && !sttBusy;
+                parakeetRow.RemoveBtn.Text = "Remove";
+                parakeetRow.RemoveBtn.IsEnabled = !otherDownloading && !sttBusy;
+                parakeetRow.RemoveBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                parakeetRow.PrimaryBtn.Primary = active;
+                parakeetRow.PrimaryBtn.Text = "Download (" + LocalStt.FormatSize(ParakeetStt.DownloadBytes()) + ")";
+                parakeetRow.PrimaryBtn.IsEnabled = !otherDownloading;
+                parakeetRow.RemoveBtn.Visibility = Visibility.Collapsed;
+            }
         }
 
         void RefreshModelRow(ModelRow row, bool anyInstalled)
@@ -1723,6 +1864,26 @@ namespace Yappity
             if (row != null) row.SetProgress(2, "Starting download...", K.Muted);
             try
             {
+                if (id == ParakeetStt.ModelId)
+                {
+                    await ParakeetStt.EnsureDownloaded(delegate(string msg, int pct)
+                    {
+                        Dispatcher.BeginInvoke((Action)delegate
+                        {
+                            if (localCts == cts && row != null) row.SetProgress(pct, msg, K.Muted);
+                        });
+                    }, cts.Token);
+                    if (localCts == cts)
+                    {
+                        localCts = null;
+                        downloadingId = null;
+                        if (row != null) row.SetProgress(0, null, K.Muted);
+                        RefreshLocalUi();
+                        RefreshCleanupVisibility();
+                        SetLocalStatus("Parakeet (local, English) is installed and ready.", K.Success);
+                    }
+                    return;
+                }
                 await LocalStt.EnsureDownloaded(id, delegate(string msg, int pct)
                 {
                     Dispatcher.BeginInvoke((Action)delegate
@@ -1774,7 +1935,8 @@ namespace Yappity
                     downloadingId = null;
                     if (row != null) row.SetProgress(0, null, K.Muted);
                     RefreshLocalUi();
-                    SetLocalStatus(LocalStt.DisplayName(id) + " install cancelled.", K.Muted);
+                    string label = id == ParakeetStt.ModelId ? "Parakeet" : LocalStt.DisplayName(id);
+                    SetLocalStatus(label + " install cancelled.", K.Muted);
                 }
             }
             catch (Exception e)

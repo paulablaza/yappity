@@ -128,17 +128,19 @@ namespace Yappity
 
             PruneAudio();
             LocalStt.BusyChanged += delegate { uiDispatcher.BeginInvoke((Action)NotifyStateChanged); };
+            ParakeetStt.BusyChanged += delegate { uiDispatcher.BeginInvoke((Action)NotifyStateChanged); };
             trimTimer.Interval = TimeSpan.FromSeconds(4);
             trimTimer.Tick += delegate
             {
                 // Hand unused memory back to Windows a few seconds after each yap, then
                 // every two minutes while Yappity just sits in the tray.
                 trimTimer.Stop();
-                if (!IsRecordingOrSwitching() && busy == 0 && !LocalStt.IsBusy && window == null)
+                if (!IsRecordingOrSwitching() && busy == 0 && !LocalStt.IsBusy && !ParakeetStt.IsBusy && window == null)
                 {
                     System.Threading.Tasks.Task.Run(delegate
                     {
                         LocalStt.Unload();
+                        ParakeetStt.Unload();
                         Native.TrimMemory();
                     });
                 }
@@ -146,11 +148,15 @@ namespace Yappity
                 trimTimer.Start();
             };
 
-            if (!Settings.SetupCompleted && string.IsNullOrEmpty(Settings.ApiKey) && !LocalStt.IsDownloaded(Settings.LocalModel))
+            bool hasKeyInit = !string.IsNullOrEmpty(Settings.ApiKey);
+            bool hasLocalInit = LocalStt.IsDownloaded(Settings.LocalModel) || ParakeetStt.IsDownloaded();
+            bool hasReadyPath = hasKeyInit || Settings.SpeechModel == ParakeetStt.ModelId ||
+                ((Settings.LocalOnly || Settings.AutoFallback) && hasLocalInit);
+            if (!Settings.SetupCompleted && !hasReadyPath)
             {
                 ShowSetup();
             }
-            else if (string.IsNullOrEmpty(Settings.ApiKey) && !LocalStt.IsDownloaded(Settings.LocalModel))
+            else if (!hasReadyPath)
             {
                 ShowWindow(true);
             }
@@ -556,7 +562,7 @@ namespace Yappity
 
         public bool IsBusyOrRecording
         {
-            get { return IsRecordingOrSwitching() || busy > 0 || LocalStt.IsBusy; }
+            get { return IsRecordingOrSwitching() || busy > 0 || LocalStt.IsBusy || ParakeetStt.IsBusy; }
         }
 
         void NotifyStateChanged()
@@ -579,16 +585,19 @@ namespace Yappity
 
             int mySession = Interlocked.Increment(ref session);
             bool hasKey = !string.IsNullOrEmpty(Settings.ApiKey);
-            bool hasLocal = LocalStt.IsDownloaded(Settings.LocalModel);
-            if (Settings.LocalOnly && !hasLocal)
+            bool hasMoonshine = LocalStt.IsDownloaded(Settings.LocalModel);
+            bool hasParakeet = ParakeetStt.IsDownloaded();
+            bool parakeetSelected = Settings.SpeechModel == ParakeetStt.ModelId;
+            if (Settings.LocalOnly && !hasMoonshine && !hasParakeet)
             {
-                overlay.ShowMessage("Download Moonshine in Settings to use Local only mode.", Bubble.Amber, 3000);
+                overlay.ShowMessage("Download Parakeet or Moonshine in Settings to use Local only mode.", Bubble.Amber, 3000);
                 ShowWindow(true);
                 return;
             }
-            if (!hasKey && !hasLocal)
+            bool canUseLocal = parakeetSelected || ((Settings.LocalOnly || Settings.AutoFallback) && (hasMoonshine || hasParakeet));
+            if (!hasKey && !canUseLocal)
             {
-                overlay.ShowMessage("Add your Groq key in Settings first, or download Moonshine for offline use.", Bubble.Amber, 2800);
+                overlay.ShowMessage("Add your Groq key in Settings first, or pick Parakeet for offline use.", Bubble.Amber, 2800);
                 ShowWindow(true);
                 return;
             }
@@ -671,7 +680,7 @@ namespace Yappity
             var ls = new LiveState(mySession, targetExe);
             live = ls;
             bool liveEnabled = !string.Equals(Settings.LiveWords, "off", StringComparison.OrdinalIgnoreCase);
-            bool needStream = hasLocal && (liveEnabled || Settings.LocalOnly || !hasKey);
+            bool needStream = hasMoonshine && (liveEnabled || Settings.LocalOnly || !hasKey);
             if (needStream)
             {
                 liveStream = LocalStt.StartSession(Settings.LocalModel,
@@ -682,7 +691,7 @@ namespace Yappity
             else
             {
                 liveStream = null;
-                if (liveEnabled && !hasLocal)
+                if (liveEnabled && !hasMoonshine && !parakeetSelected)
                     overlay.ShowLiveHint("No local model installed. Install Tiny in Settings for live words.");
             }
             maxTimer.Start();
@@ -899,20 +908,91 @@ namespace Yappity
             try
             {
                 string localFinal = liveSession != null ? await liveSession.FinishAsync(false) : "";
-                bool hasLocal = LocalStt.IsDownloaded(Settings.LocalModel);
+                bool hasMoonshine = LocalStt.IsDownloaded(Settings.LocalModel);
+                bool hasParakeet = ParakeetStt.IsDownloaded();
+                bool parakeetSelected = Settings.SpeechModel == ParakeetStt.ModelId;
+                bool canFallback = Settings.AutoFallback && !Settings.LocalOnly;
                 bool usedLocalFinal = false;
+                string fallbackNote = null;
                 string raw;
 
-                if (Settings.LocalOnly || string.IsNullOrEmpty(key))
+                if (Settings.LocalOnly)
                 {
-                    if (!hasLocal)
-                        throw new GroqException(Settings.LocalOnly
-                            ? "Download Moonshine in Settings to use Local only mode."
-                            : "Add your Groq key in Settings first, or download Moonshine for offline use.", false);
-                    raw = !string.IsNullOrWhiteSpace(localFinal)
-                        ? localFinal
-                        : await Task.Run(delegate { return LocalStt.TranscribeWav(Settings.LocalModel, wav); });
+                    if (parakeetSelected || (hasParakeet && !hasMoonshine))
+                    {
+                        if (!hasParakeet)
+                            throw new GroqException("Download Parakeet in Settings to use it offline.", false);
+                        raw = await Task.Run(delegate { return ParakeetStt.TranscribeWav(wav); });
+                    }
+                    else if (hasMoonshine)
+                    {
+                        raw = !string.IsNullOrWhiteSpace(localFinal)
+                            ? localFinal
+                            : await Task.Run(delegate { return LocalStt.TranscribeWav(Settings.LocalModel, wav); });
+                    }
+                    else
+                    {
+                        throw new GroqException("Download Parakeet or Moonshine in Settings to use Local only mode.", false);
+                    }
                     usedLocalFinal = true;
+                }
+                else if (parakeetSelected)
+                {
+                    string pkText = null;
+                    Exception pkErr = null;
+                    try
+                    {
+                        if (!hasParakeet)
+                        {
+                            string dlSize = LocalStt.FormatSize(ParakeetStt.DownloadBytes());
+                            overlay.ShowWorking("Downloading Parakeet (" + dlSize + ")...");
+                            await ParakeetStt.EnsureDownloaded(delegate(string msg, int pct)
+                            {
+                                uiDispatcher.BeginInvoke((Action)delegate
+                                {
+                                    overlay.ShowWorking("Downloading Parakeet (" + dlSize + ")... " + pct + "%");
+                                });
+                            }, CancellationToken.None);
+                            overlay.ShowWorking("Writing it down");
+                        }
+                        pkText = await Task.Run(delegate { return ParakeetStt.TranscribeWav(wav); });
+                    }
+                    catch (Exception e) { pkErr = e; }
+
+                    if (pkErr == null)
+                    {
+                        raw = pkText;
+                        usedLocalFinal = true;
+                    }
+                    else
+                    {
+                        Store.Log("Parakeet failed: " + pkErr.Message);
+                        if (canFallback && !string.IsNullOrEmpty(key))
+                        {
+                            overlay.ShowWorking("Local model failed, using Groq");
+                            raw = await TranscribeAll(key, wav);
+                            usedLocalFinal = false;
+                            fallbackNote = "local failed, used Groq";
+                        }
+                        else
+                        {
+                            string hint = string.IsNullOrEmpty(key) ? " Add a Groq key for cloud fallback." : "";
+                            throw new GroqException("Local model failed: " + pkErr.Message + hint, false);
+                        }
+                    }
+                }
+                else if (string.IsNullOrEmpty(key))
+                {
+                    if (canFallback && (hasParakeet || hasMoonshine))
+                    {
+                        raw = await TranscribeLocalFallback(wav, localFinal, hasParakeet, hasMoonshine);
+                        usedLocalFinal = true;
+                        fallbackNote = "used local model";
+                    }
+                    else
+                    {
+                        throw new GroqException("Add your Groq key in Settings first, or pick Parakeet for offline use.", false);
+                    }
                 }
                 else
                 {
@@ -927,14 +1007,15 @@ namespace Yappity
                     }
                     else
                     {
-                        if (!hasLocal) throw groqErr;
-                        string fallback = !string.IsNullOrWhiteSpace(localFinal)
-                            ? localFinal
-                            : await Task.Run(delegate { return LocalStt.TranscribeWav(Settings.LocalModel, wav); });
+                        if (!canFallback || (!hasParakeet && !hasMoonshine)) throw groqErr;
+                        string fallback = null;
+                        try { fallback = await TranscribeLocalFallback(wav, localFinal, hasParakeet, hasMoonshine); }
+                        catch (Exception fe) { Store.Log("Local fallback also failed: " + fe.Message); }
                         if (string.IsNullOrWhiteSpace(fallback)) throw groqErr;
-                        Store.Log("Groq failed (" + groqErr.Message + "), using Moonshine fallback.");
+                        Store.Log("Groq failed (" + groqErr.Message + "), used local model.");
                         raw = fallback;
                         usedLocalFinal = true;
+                        fallbackNote = "used local model";
                     }
                 }
 
@@ -981,7 +1062,8 @@ namespace Yappity
                 if (TestYapCompleted != null)
                 {
                     if (Settings.KeepAudioDays <= 0) { Store.DeleteAudio(entry); Store.SaveHistory(History); }
-                    overlay.ShowMessage("Done", Bubble.Green, 1100);
+                    overlay.ShowMessage("Done", Bubble.Green, string.IsNullOrEmpty(fallbackNote) ? 1100 : 2200);
+                    if (!string.IsNullOrEmpty(fallbackNote)) overlay.ShowNote(fallbackNote);
                     TestYapCompleted(text, null);
                     return;
                 }
@@ -989,7 +1071,8 @@ namespace Yappity
                 if (!pasteIntoActiveWindow)
                 {
                     if (Settings.KeepAudioDays <= 0) { Store.DeleteAudio(entry); Store.SaveHistory(History); }
-                    overlay.ShowMessage("Done. It's in History now.", Bubble.Green, 1600);
+                    overlay.ShowMessage("Done. It's in History now.", Bubble.Green, string.IsNullOrEmpty(fallbackNote) ? 1600 : 2400);
+                    if (!string.IsNullOrEmpty(fallbackNote)) overlay.ShowNote(fallbackNote);
                     return;
                 }
 
@@ -1002,9 +1085,15 @@ namespace Yappity
                 }
 
                 if (result == OutputResult.Typed || result == OutputResult.Pasted)
-                    overlay.ShowMessage("Done", Bubble.Green, 1100);
+                {
+                    overlay.ShowMessage("Done", Bubble.Green, string.IsNullOrEmpty(fallbackNote) ? 1100 : 2200);
+                    if (!string.IsNullOrEmpty(fallbackNote)) overlay.ShowNote(fallbackNote);
+                }
                 else if (result == OutputResult.SavedOnly)
-                    overlay.ShowMessage("Saved to History", Bubble.Green, 1400);
+                {
+                    overlay.ShowMessage("Saved to History", Bubble.Green, string.IsNullOrEmpty(fallbackNote) ? 1400 : 2200);
+                    if (!string.IsNullOrEmpty(fallbackNote)) overlay.ShowNote(fallbackNote);
+                }
                 else if (result == OutputResult.AdminWindow)
                     overlay.ShowMessage("Windows won't let apps type into admin windows. Copy it from History.", Bubble.Amber, 4000);
                 else
@@ -1068,11 +1157,34 @@ namespace Yappity
             return raw;
         }
 
+        async Task<string> TranscribeLocalFallback(byte[] wav, string localFinal, bool hasParakeet, bool hasMoonshine)
+        {
+            if (hasParakeet)
+            {
+                try { return await Task.Run(delegate { return ParakeetStt.TranscribeWav(wav); }); }
+                catch (Exception e)
+                {
+                    Store.Log("Parakeet fallback failed: " + e.Message);
+                    if (!hasMoonshine) throw;
+                }
+            }
+            if (hasMoonshine)
+            {
+                return !string.IsNullOrWhiteSpace(localFinal)
+                    ? localFinal
+                    : await Task.Run(delegate { return LocalStt.TranscribeWav(Settings.LocalModel, wav); });
+            }
+            return "";
+        }
+
         // Long recordings go to Groq in parts of up to 10 minutes, each cut at the
         // quietest moment near the boundary so no word gets split in half.
         Task<string> TranscribeAll(string key, byte[] wav)
         {
-            return TranscribeLong(key, Groq.Find(Groq.SpeechModels, Settings.SpeechModel).Id, wav,
+            string cloudModel = Settings.SpeechModel == ParakeetStt.ModelId
+                ? Groq.SpeechModels[0].Id
+                : Groq.Find(Groq.SpeechModels, Settings.SpeechModel).Id;
+            return TranscribeLong(key, cloudModel, wav,
                 Settings.Language, Words.ToPrompt(), ChunkSeconds,
                 delegate(int part, int total) { overlay.ShowWorking("Writing it down, part " + part + " of " + total); });
         }
@@ -1253,6 +1365,7 @@ namespace Yappity
             liveStream = null;
             if (st != null) { var ignored = st.FinishAsync(true); }
             LocalStt.Unload(true);
+            ParakeetStt.UnloadForce();
             tray.Visible = false;
             tray.Dispose();
             overlay.Close();

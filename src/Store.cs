@@ -27,6 +27,7 @@ namespace Yappity
         public string LocalModel { get; set; }    // "", "tiny" or "small" (Moonshine local STT)
         public string LiveWords { get; set; }     // "bubble" (default) or "off"
         public bool LocalOnly { get; set; }       // true = keep everything on this PC, never call Groq
+        public bool AutoFallback { get; set; }    // true = Groq <-> Parakeet fallback when one fails
         public bool Sounds { get; set; }          // soft start/stop chime
         public List<string> MicPriority { get; set; } // ordered preferred mic names (System default is always last)
         public Dictionary<string, string> BubbleSpots { get; set; } // monitor DeviceName -> "x,y" DIPs relative to WorkingArea
@@ -53,6 +54,7 @@ namespace Yappity
             LocalModel = "";
             LiveWords = "bubble";
             LocalOnly = false;
+            AutoFallback = true;
             Sounds = true;
             MicPriority = new List<string>();
             BubbleSpots = new Dictionary<string, string>();

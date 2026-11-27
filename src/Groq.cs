@@ -43,10 +43,12 @@ namespace Yappity
 
         public static readonly Choice[] SpeechModels =
         {
-            new Choice("whisper-large-v3", "Whisper Large v3",
-                "The most accurate one, and the better pick for Tagalog or when you mix languages. " + WhisperLimits),
-            new Choice("whisper-large-v3-turbo", "Whisper Large v3 Turbo",
-                "A little faster and a little less accurate, mostly outside English. It has the same free limits. " + WhisperLimits),
+            new Choice("whisper-large-v3", "Whisper Large v3 (Groq)",
+                "Best for Taglish and mixed languages. Needs a free Groq key. " + WhisperLimits),
+            new Choice("whisper-large-v3-turbo", "Whisper Large v3 Turbo (Groq)",
+                "Faster Groq cloud option, slightly less accurate outside English. Needs a free Groq key. " + WhisperLimits),
+            new Choice(ParakeetStt.ModelId, ParakeetStt.DisplayTitle,
+                "Offline, English only (~108 MB download). Runs locally on your PC with no Groq key."),
         };
 
         public static readonly Choice[] CleanupModels =
