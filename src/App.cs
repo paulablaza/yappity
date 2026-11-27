@@ -292,6 +292,8 @@ namespace Yappity
             bool needLocalIdle = liveOn || Settings.LocalOnly || string.IsNullOrEmpty(Settings.ApiKey);
             if (unloadIfOff && (!LocalStt.IsSupported(Settings.LocalModel) || !needLocalIdle) && !LocalStt.IsBusy)
                 System.Threading.Tasks.Task.Run(delegate { LocalStt.Unload(); });
+            if (unloadIfOff && Settings.SpeechModel != ParakeetStt.ModelId && !ParakeetStt.IsBusy)
+                System.Threading.Tasks.Task.Run(delegate { ParakeetStt.Unload(); });
             UpdateTrayText();
         }
 
@@ -945,14 +947,20 @@ namespace Yappity
                         if (!hasParakeet)
                         {
                             string dlSize = LocalStt.FormatSize(ParakeetStt.DownloadBytes());
+                            bool downloadDone = false;
                             overlay.ShowWorking("Downloading Parakeet (" + dlSize + ")...");
-                            await ParakeetStt.EnsureDownloaded(delegate(string msg, int pct)
+                            try
                             {
-                                uiDispatcher.BeginInvoke((Action)delegate
+                                await ParakeetStt.EnsureDownloaded(delegate(string msg, int pct)
                                 {
-                                    overlay.ShowWorking("Downloading Parakeet (" + dlSize + ")... " + pct + "%");
-                                });
-                            }, CancellationToken.None);
+                                    uiDispatcher.BeginInvoke((Action)delegate
+                                    {
+                                        if (!downloadDone)
+                                            overlay.ShowWorking("Downloading Parakeet (" + dlSize + ")... " + pct + "%");
+                                    });
+                                }, CancellationToken.None);
+                            }
+                            finally { downloadDone = true; }
                             overlay.ShowWorking("Writing it down");
                         }
                         pkText = await Task.Run(delegate { return ParakeetStt.TranscribeWav(wav); });

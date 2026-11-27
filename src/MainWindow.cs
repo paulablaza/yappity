@@ -1610,6 +1610,11 @@ namespace Yappity
                     app.Settings.SpeechModel = Groq.SpeechModels[0].Id;
                     speech.Value = app.Settings.SpeechModel;
                 }
+                if (app.Settings.LocalOnly && !LocalStt.IsDownloaded(app.Settings.LocalModel))
+                {
+                    app.Settings.LocalOnly = false;
+                    localOnly.IsOn = false;
+                }
                 app.ApplySettings(false);
                 Hints();
                 Usage();
@@ -1650,7 +1655,7 @@ namespace Yappity
                     if (app.Settings.LocalModel == row.Id)
                     {
                         app.Settings.LocalModel = "";
-                        if (app.Settings.LocalOnly)
+                        if (app.Settings.LocalOnly && !ParakeetStt.IsDownloaded())
                         {
                             app.Settings.LocalOnly = false;
                             localOnly.IsOn = false;
@@ -1711,7 +1716,7 @@ namespace Yappity
                 {
                     string other = row.Id == "tiny" ? "small" : "tiny";
                     app.Settings.LocalModel = LocalStt.IsDownloaded(other) ? other : "";
-                    if (app.Settings.LocalModel.Length == 0 && app.Settings.LocalOnly)
+                    if (app.Settings.LocalModel.Length == 0 && app.Settings.LocalOnly && !ParakeetStt.IsDownloaded())
                     {
                         app.Settings.LocalOnly = false;
                         localOnly.IsOn = false;
