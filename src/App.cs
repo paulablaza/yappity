@@ -135,6 +135,7 @@ namespace Yappity
                 // Hand unused memory back to Windows a few seconds after each yap, then
                 // every two minutes while Yappity just sits in the tray.
                 trimTimer.Stop();
+                hook.EnsureHealthy(false);
                 if (!IsRecordingOrSwitching() && busy == 0 && !LocalStt.IsBusy && !ParakeetStt.IsBusy && window == null)
                 {
                     System.Threading.Tasks.Task.Run(delegate
@@ -353,6 +354,8 @@ namespace Yappity
         // While the user records a new shortcut in Settings.
         public void CaptureShortcut(Action<int, int> done) { hook.Capture(done); }
         public void CancelCapture() { hook.CancelCapture(); }
+        public void EnsureHookHealthy() { hook.EnsureHealthy(false); }
+        public void OnWindowKeySeen() { hook.OnExternalKeySeen(); }
 
         void SetTray(Icon icon) { tray.Icon = icon; }
 
@@ -612,44 +615,52 @@ namespace Yappity
             overlay.ShowListening();
             if (TestYapState != null) TestYapState("listening");
 
-            if (Settings.Sounds)
-            {
-                Sounds.PlayStart();
-                await Task.Delay(140);
-                if (mySession != session)
-                {
-                    starting = false;
-                    return;
-                }
-            }
-
-            var names = BuildMicNames();
-            var connected = Recorder.ListDevices();
+            List<string> names = null;
             int idx = 0;
             Exception lastOpenErr = null;
             bool opened = false;
-            while (idx < names.Count)
+            try
             {
-                uint devId;
-                if (!TryResolveMicId(names[idx], connected, out devId))
+                if (Settings.Sounds)
                 {
-                    idx++;
-                    continue;
+                    Sounds.PlayStart();
+                    await Task.Delay(140);
+                    if (mySession != session) return;
                 }
-                try
+
+                names = BuildMicNames();
+                var connected = Recorder.ListDevices();
+                while (idx < names.Count)
                 {
-                    recorder.Start(devId);
-                    opened = true;
-                    break;
-                }
-                catch (Exception e)
-                {
-                    lastOpenErr = e;
-                    Store.Log("Mic " + MicDisplayName(names[idx]) + " failed: " + e.Message);
-                    idx++;
+                    uint devId;
+                    if (!TryResolveMicId(names[idx], connected, out devId))
+                    {
+                        idx++;
+                        continue;
+                    }
+                    try
+                    {
+                        recorder.Start(devId);
+                        opened = true;
+                        break;
+                    }
+                    catch (Exception e)
+                    {
+                        lastOpenErr = e;
+                        Store.Log("Mic " + MicDisplayName(names[idx]) + " failed: " + e.Message);
+                        idx++;
+                    }
                 }
             }
-            starting = false;
+            catch (Exception e)
+            {
+                lastOpenErr = e;
+                Store.Log("Recording startup failed: " + e.Message);
+            }
+            finally
+            {
+                starting = false;
+            }
             if (mySession != session)
             {
                 if (opened && recorder.IsRecording) recorder.Stop();
@@ -948,11 +959,14 @@ namespace Yappity
                         {
                             string dlSize = LocalStt.FormatSize(ParakeetStt.DownloadBytes());
                             bool downloadDone = false;
+                            int lastShownPct = -1;
                             overlay.ShowWorking("Downloading Parakeet (" + dlSize + ")...");
                             try
                             {
                                 await ParakeetStt.EnsureDownloaded(delegate(string msg, int pct)
                                 {
+                                    if (pct == lastShownPct) return;
+                                    lastShownPct = pct;
                                     uiDispatcher.BeginInvoke((Action)delegate
                                     {
                                         if (!downloadDone)
@@ -1350,7 +1364,7 @@ namespace Yappity
             if (window == null)
             {
                 var w = new MainWindow(this);
-                w.Closed += delegate { if (window == w) window = null; ScheduleTrim(); };
+                w.Closed += delegate { if (window == w) window = null; hook.EnsureHealthy(false); ScheduleTrim(); };
                 window = w;
             }
         }

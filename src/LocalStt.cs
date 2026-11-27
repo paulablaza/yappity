@@ -260,7 +260,12 @@ namespace Yappity
             return h;
         }
 
-        public static async Task EnsureDownloaded(string id, Action<string, int> progress, CancellationToken ct)
+        public static Task EnsureDownloaded(string id, Action<string, int> progress, CancellationToken ct)
+        {
+            return Task.Run(delegate { return EnsureDownloadedCore(id, progress, ct); }, ct);
+        }
+
+        static async Task EnsureDownloadedCore(string id, Action<string, int> progress, CancellationToken ct)
         {
             if (!IsSupported(id)) return;
             await DownloadGate.WaitAsync(ct).ConfigureAwait(false);

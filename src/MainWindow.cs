@@ -145,6 +145,7 @@ namespace Yappity
             Content = root;
 
             SourceInitialized += delegate { StyleTitleBar(); };
+            PreviewKeyDown += delegate { app.OnWindowKeySeen(); };
             Closed += delegate { settings.StopCapture(); settings.FlushSave(); settings.CancelLocalDownload(); settings.DetachEvents(); history.StopAudio(); CloseSetup(); };
         }
 
@@ -1323,6 +1324,8 @@ namespace Yappity
         {
             var s = app.Settings;
             bool keyChanged = s.ApiKey != key.Text.Trim();
+            int prevKeepDays = s.KeepAudioDays;
+            bool shortcutChanged = s.ShortcutVk != shortcutVk || s.ShortcutMods != shortcutMods || s.Mode != mode.Value;
             s.ApiKey = key.Text;
             s.ShortcutVk = shortcutVk;
             s.ShortcutMods = shortcutMods;
@@ -1341,11 +1344,12 @@ namespace Yappity
             s.Sounds = sounds.IsOn;
             app.ApplySettings();
             SaveWords();
-            app.PruneAudio();
+            if (s.KeepAudioDays != prevKeepDays) app.PruneAudio();
             if (keyChanged)
                 Status(string.IsNullOrEmpty(s.ApiKey) ? "Your key was removed." : "Saved. Press Test to make sure Groq accepts it.", K.Muted);
             Usage();
-            app.RefreshHistory();
+            // Only the empty-state shortcut hint in History depends on Settings.
+            if (shortcutChanged && app.History.Count == 0) app.RefreshHistory();
         }
 
         void RebuildWordList()
@@ -1571,6 +1575,7 @@ namespace Yappity
                     }
                     bool active = speech.Value == ParakeetStt.ModelId;
                     speech.Value = active ? Groq.SpeechModels[0].Id : ParakeetStt.ModelId;
+                    saveTimer.Stop();
                     app.Settings.SpeechModel = speech.Value;
                     app.ApplySettings();
                     Hints();
@@ -1666,8 +1671,7 @@ namespace Yappity
                         RefreshLocalUi();
                         try
                         {
-                            await System.Threading.Tasks.Task.Run(delegate { LocalStt.Unload(); });
-                            Native.TrimMemory();
+                            await System.Threading.Tasks.Task.Run(delegate { LocalStt.Unload(); Native.TrimMemory(); });
                         }
                         finally
                         {
@@ -1723,7 +1727,7 @@ namespace Yappity
                     }
                 }
                 app.ApplySettings(false);
-                Native.TrimMemory();
+                var trimIgnored = System.Threading.Tasks.Task.Run(delegate { Native.TrimMemory(); });
                 RefreshCleanupVisibility();
                 RefreshLocalUi();
                 SetLocalStatus(LocalStt.DisplayName(row.Id) + " removed" + (freed > 0 ? " (freed " + LocalStt.FormatSize(freed) + ")." : "."), K.Muted);
@@ -1869,15 +1873,25 @@ namespace Yappity
             if (row != null) row.SetProgress(2, "Starting download...", K.Muted);
             try
             {
+                int lastPct = -1;
+                string lastMsg = null;
+                long lastUiTick = 0;
+                Action<string, int> reportProgress = delegate(string msg, int pct)
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    bool phaseChanged = msg != null && lastMsg != null && !msg.StartsWith("Downloading ", StringComparison.Ordinal);
+                    if (!phaseChanged && pct == lastPct && (now - lastUiTick) < (Stopwatch.Frequency / 10)) return;
+                    lastPct = pct;
+                    lastMsg = msg;
+                    lastUiTick = now;
+                    Dispatcher.BeginInvoke((Action)delegate
+                    {
+                        if (localCts == cts && row != null) row.SetProgress(pct, msg, K.Muted);
+                    });
+                };
                 if (id == ParakeetStt.ModelId)
                 {
-                    await ParakeetStt.EnsureDownloaded(delegate(string msg, int pct)
-                    {
-                        Dispatcher.BeginInvoke((Action)delegate
-                        {
-                            if (localCts == cts && row != null) row.SetProgress(pct, msg, K.Muted);
-                        });
-                    }, cts.Token);
+                    await ParakeetStt.EnsureDownloaded(reportProgress, cts.Token);
                     if (localCts == cts)
                     {
                         localCts = null;
@@ -1889,13 +1903,7 @@ namespace Yappity
                     }
                     return;
                 }
-                await LocalStt.EnsureDownloaded(id, delegate(string msg, int pct)
-                {
-                    Dispatcher.BeginInvoke((Action)delegate
-                    {
-                        if (localCts == cts && row != null) row.SetProgress(pct, msg, K.Muted);
-                    });
-                }, cts.Token);
+                await LocalStt.EnsureDownloaded(id, reportProgress, cts.Token);
                 if (localCts == cts)
                 {
                     localCts = null;

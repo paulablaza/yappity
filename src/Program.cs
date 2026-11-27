@@ -141,7 +141,7 @@ namespace Yappity
                 try
                 {
                     Store.EnsureDir();
-                    // WPF runs the message loop; the tray icon and keyboard hook live on the same thread.
+                    // WPF runs the UI message loop; the keyboard hook runs on its own dedicated thread.
                     var wpf = new System.Windows.Application();
                     wpf.ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
                     wpf.DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)

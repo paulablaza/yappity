@@ -112,7 +112,7 @@ namespace Yappity
             long sum = 0;
             try
             {
-                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.TopDirectoryOnly))
                     try { sum += new FileInfo(f).Length; } catch (Exception) { }
             }
             catch (Exception) { }
@@ -121,7 +121,14 @@ namespace Yappity
 
         // ---- Download and verification ----
 
-        public static async Task EnsureDownloaded(Action<string, int> progress, CancellationToken ct)
+        // Always offload onto a background thread immediately so directory cleanup and
+        // .NET Framework HttpClient proxy/DNS setup never stall the UI thread.
+        public static Task EnsureDownloaded(Action<string, int> progress, CancellationToken ct)
+        {
+            return Task.Run(delegate { return EnsureDownloadedCore(progress, ct); }, ct);
+        }
+
+        static async Task EnsureDownloadedCore(Action<string, int> progress, CancellationToken ct)
         {
             await DownloadGate.WaitAsync(ct).ConfigureAwait(false);
             try
