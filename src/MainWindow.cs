@@ -149,7 +149,7 @@ namespace Yappity
 
             SourceInitialized += delegate { StyleTitleBar(); };
             PreviewKeyDown += delegate { app.OnWindowKeySeen(); };
-            Closed += delegate { settings.StopCapture(); settings.FlushSave(); settings.CancelLocalDownload(); settings.DetachEvents(); history.StopAudio(); CloseSetup(); };
+            Closed += delegate { settings.StopCapture(); settings.StopMicDetector(); settings.FlushSave(); settings.CancelLocalDownload(); settings.DetachEvents(); history.StopAudio(); CloseSetup(); };
         }
 
         // Opens a compact light / dark / match-Windows menu.
@@ -251,6 +251,7 @@ namespace Yappity
             if (setupView == null) normalHeight = Height;
             CloseSetup();
             settings.StopCapture();
+            settings.StopMicDetector();
             settings.FlushSave();
             tabs.Visibility = Visibility.Collapsed;
             history.Visibility = Visibility.Collapsed;
@@ -291,9 +292,22 @@ namespace Yappity
             settings.ScrollToMic();
         }
 
+        public void ShowMicSectionAndListen()
+        {
+            settings.ScrollToMic();
+            settings.StartMicDetector();
+        }
+
+        public void StopMicDetector()
+        {
+            settings.StopMicDetector();
+        }
+
         public void RefreshMicUi()
         {
             settings.RefreshMicUi();
+            if (setupView != null && setupView.Visibility == Visibility.Visible)
+                setupView.OnMicChangedExternally();
         }
 
         void Switch(bool showSettings)
@@ -306,7 +320,8 @@ namespace Yappity
                 show.Visibility = Visibility.Visible;
                 K.Rise(show, 0);
             }
-            if (showSettings) settings.Opened(); else settings.StopCapture();
+            if (showSettings) settings.Opened();
+            else { settings.StopCapture(); settings.StopMicDetector(); }
         }
 
         public void ReloadHistory() { history.Reload(); }
@@ -764,7 +779,7 @@ namespace Yappity
 
         readonly TextBlock micHeading;
         readonly Group gMicBasic = new Group();
-        readonly Picker basicMic = new Picker();
+        readonly MicDetector micDetector;
         readonly StackPanel micList = new StackPanel();
         readonly Picker addMic = new Picker();
 
@@ -821,6 +836,7 @@ namespace Yappity
         public SettingsPage(App app)
         {
             this.app = app;
+            micDetector = new MicDetector(app);
             Visibility = Visibility.Collapsed;
             var page = new StackPanel { Margin = new Thickness(24, 0, 24, 28), MaxWidth = 620 };
             Viewer.Content = page;
@@ -891,9 +907,7 @@ namespace Yappity
             // 4. Microphone
             micHeading = Heading("Microphone");
             page.Children.Add(micHeading);
-            var micBasicBlock = new StackPanel();
-            micBasicBlock.Children.Add(Group.Row("Microphone", K.Wrap("Choose which mic Yappity listens to.", 12.5, K.Muted), basicMic));
-            gMicBasic.Add(micBasicBlock);
+            gMicBasic.Add(micDetector);
             page.Children.Add(gMicBasic);
 
             // 5. Dictionary
@@ -997,8 +1011,6 @@ namespace Yappity
                 RefreshSpotButton();
             };
             sounds.Changed += delegate { Changed(); };
-            basicMic.Opening += RefreshBasicMicChoices;
-            basicMic.Changed += delegate { app.UseMic(basicMic.Value); };
             addMic.Opening += RefreshAddMicChoices;
             addMic.Changed += delegate
             {
@@ -1008,7 +1020,7 @@ namespace Yappity
                     app.Settings.MicPriority.Add(picked);
                     Store.SaveSettings(app.Settings);
                     RebuildMicList();
-                    RefreshBasicMicChoices();
+                    micDetector.RefreshSelection();
                 }
                 RefreshAddMicChoices();
             };
@@ -1431,9 +1443,28 @@ namespace Yappity
 
         public void RefreshMicUi()
         {
-            RefreshBasicMicChoices();
+            micDetector.RefreshSelection();
             RebuildMicList();
             RefreshAddMicChoices();
+        }
+
+        public void StartMicDetector() { micDetector.Start(); }
+        public void StopMicDetector() { micDetector.Stop(); }
+
+        internal void ShowMicDetectorForTest()
+        {
+            micDetector.SetTestState(new[]
+            {
+                new MicDetector.TestMic("Microphone (High Definition Aud", 0.70f, true, false, true),
+                new MicDetector.TestMic("Microphone (USB Audio Device)", 0.10f, false, true, false),
+            }, true);
+            UpdateLayout();
+            var content = Viewer.Content as UIElement;
+            if (content != null)
+            {
+                double y = micHeading.TransformToAncestor(content).Transform(new Point(0, 0)).Y;
+                Viewer.ScrollToVerticalOffset(Math.Max(0, y - 12));
+            }
         }
 
         public void ScrollToMic()
@@ -1581,7 +1612,7 @@ namespace Yappity
             RebuildAppStyles();
             RefreshAboutLinks();
             RefreshLocalUi();
-            RefreshBasicMicChoices();
+            micDetector.Reload();
             RebuildMicList();
             RefreshAddMicChoices();
             RefreshSpotButton();
@@ -2216,25 +2247,6 @@ namespace Yappity
             resetSpot.Visibility = hasSpots ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        void RefreshBasicMicChoices()
-        {
-            var connected = Recorder.ListDevices();
-            var list = new List<Choice>();
-            list.Add(new Choice("", "System default", ""));
-            string current = app.Settings.MicPriority != null && app.Settings.MicPriority.Count > 0 ? app.Settings.MicPriority[0] : "";
-            bool foundCurrent = string.IsNullOrEmpty(current);
-            foreach (var d in connected)
-            {
-                list.Add(new Choice(d.Name, d.Name, ""));
-                if (!foundCurrent && string.Equals(d.Name, current, StringComparison.OrdinalIgnoreCase))
-                    foundCurrent = true;
-            }
-            if (!foundCurrent && !string.IsNullOrEmpty(current))
-                list.Add(new Choice(current, current + " (not connected)", ""));
-            basicMic.SetChoices(list.ToArray());
-            basicMic.Value = current;
-        }
-
         void RefreshAddMicChoices()
         {
             var connected = Recorder.ListDevices();
@@ -2280,7 +2292,7 @@ namespace Yappity
                 {
                     app.Settings.MicPriority.RemoveAt(idx);
                     Store.SaveSettings(app.Settings);
-                    RefreshBasicMicChoices();
+                    micDetector.RefreshSelection();
                     RebuildMicList();
                     RefreshAddMicChoices();
                 }));
@@ -2305,7 +2317,7 @@ namespace Yappity
             list[index] = list[target];
             list[target] = item;
             Store.SaveSettings(app.Settings);
-            RefreshBasicMicChoices();
+            micDetector.RefreshSelection();
             RebuildMicList();
         }
 

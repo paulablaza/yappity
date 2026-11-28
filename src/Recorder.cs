@@ -69,6 +69,7 @@ namespace Yappity
         public Action<float> LevelChanged;
         public Action<byte[]> PcmChunk;
         public Action<string> Error;
+        public bool KeepPcm = true;
 
         public bool IsRecording { get { return handle != IntPtr.Zero; } }
 
@@ -120,7 +121,7 @@ namespace Yappity
                         if (ar != 0) throw new InvalidOperationException("Microphone setup failed (buffer error " + ar + ").");
                     }
 
-                    pcm = new MemoryStream();
+                    pcm = KeepPcm ? new MemoryStream() : null;
                     next = 0;
                     running = true;
                     int sr = Native.waveInStart(handle);
@@ -182,7 +183,7 @@ namespace Yappity
         {
             lock (gate)
             {
-                if (headers == null || pcm == null) return;
+                if (headers == null || (KeepPcm && pcm == null)) return;
                 for (int n = 0; n < BufferCount; n++)
                 {
                     IntPtr p = headers[next];
@@ -194,7 +195,7 @@ namespace Yappity
                     {
                         var chunk = new byte[count];
                         Marshal.Copy(hdr.lpData, chunk, 0, count);
-                        pcm.Write(chunk, 0, count);
+                        if (KeepPcm && pcm != null) pcm.Write(chunk, 0, count);
                         var cb = LevelChanged;
                         if (cb != null) cb(Loudness(chunk, count));
                         var pcb = PcmChunk;
@@ -256,7 +257,7 @@ namespace Yappity
                 signal.Dispose();
                 signal = null;
 
-                byte[] result = pcm.ToArray();
+                byte[] result = pcm != null ? pcm.ToArray() : new byte[0];
                 pcm = null;
                 return result;
             }

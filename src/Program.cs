@@ -358,6 +358,12 @@ namespace Yappity
                 Snap(w, Path.Combine(outDir, "settings-hybrid.png"));
 
                 w.SettingsView.SelectEngine("cloud");
+                w.SettingsView.SetAdvancedOpen(false);
+                w.SettingsView.ShowMicDetectorForTest();
+                await System.Threading.Tasks.Task.Delay(250);
+                Snap(w, Path.Combine(outDir, "settings-mic-detector.png"));
+
+                w.SettingsView.SelectEngine("cloud");
                 w.SettingsView.SetAdvancedOpen(true);
                 await System.Threading.Tasks.Task.Delay(250);
                 w.SettingsView.ScrollToAdvancedForTest();

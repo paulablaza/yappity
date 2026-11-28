@@ -314,6 +314,8 @@ namespace Yappity
                 missing.Checked = true;
                 micMenu.DropDownItems.Add(missing);
             }
+            micMenu.DropDownItems.Add(new ToolStripSeparator());
+            micMenu.DropDownItems.Add(Theme.Item("Check my mics...", delegate { ShowMicSettings(true); }));
         }
 
         public static void OpenUrl(string url)
@@ -665,6 +667,7 @@ namespace Yappity
 
         async void Begin()
         {
+            if (window != null) window.StopMicDetector();
             if (recorder.IsRecording || starting) return;
             lock (micGate) { if (micSwitching) return; }
 
@@ -1445,10 +1448,13 @@ namespace Yappity
             window.ShowTab(settings);
         }
 
-        public void ShowMicSettings()
+        public void ShowMicSettings() { ShowMicSettings(false); }
+
+        public void ShowMicSettings(bool listen)
         {
             ShowWindow(true);
-            window.ShowMicSection();
+            if (listen) window.ShowMicSectionAndListen();
+            else window.ShowMicSection();
         }
 
         void EnsureWindow()

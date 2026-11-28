@@ -67,6 +67,7 @@ namespace Yappity
         FrameworkElement step1, step2;
         int currentStep = 1;
         bool capturing;
+        bool updatingMicFromSelf;
         bool testRecording;
         int micGen;
         Recorder micMonitor;
@@ -459,7 +460,9 @@ namespace Yappity
             micPicker.Opening += RefreshMicChoices;
             micPicker.Changed += delegate
             {
-                app.UseMic(micPicker.Value);
+                updatingMicFromSelf = true;
+                try { app.UseMic(micPicker.Value); }
+                finally { updatingMicFromSelf = false; }
                 app.ApplySettings();
                 StartMicMonitor();
             };
@@ -630,6 +633,13 @@ namespace Yappity
         }
 
         // ---- Mic selection and live level monitor ----
+
+        public void OnMicChangedExternally()
+        {
+            if (updatingMicFromSelf || currentStep != 2) return;
+            RefreshMicChoices();
+            StartMicMonitor();
+        }
 
         void RefreshMicChoices()
         {
