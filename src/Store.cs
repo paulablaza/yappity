@@ -146,7 +146,14 @@ namespace Yappity
             {
                 if (File.Exists(SettingsFile))
                 {
-                    var s = Json.Deserialize<Settings>(File.ReadAllText(SettingsFile)) ?? new Settings();
+                    var s = Json.Deserialize<Settings>(File.ReadAllText(SettingsFile));
+                    if (s == null)
+                    {
+                        BackupCorrupt(SettingsFile);
+                        Log("Settings unreadable, using defaults: empty or null JSON");
+                        return new Settings();
+                    }
+                    var defaults = new Settings();
                     if (s.MicPriority == null) s.MicPriority = new List<string>();
                     if (s.BubbleSpots == null) s.BubbleSpots = new Dictionary<string, string>();
                     if (!s.SetupCompleted && (!string.IsNullOrEmpty(s.ApiKeyProtected) || !string.IsNullOrEmpty(s.LocalModel) || s.LocalOnly || s.SpeechModel == ParakeetStt.ModelId))
@@ -161,6 +168,11 @@ namespace Yappity
                     {
                         s.CleanupModel = Groq.CleanupModels[0].Id;
                     }
+                    if (s.Style == null) s.Style = defaults.Style;
+                    if (s.Mode == null) s.Mode = defaults.Mode;
+                    if (s.Output == null) s.Output = defaults.Output;
+                    if (s.Bubble == null) s.Bubble = defaults.Bubble;
+                    if (s.SpeechModel == null) s.SpeechModel = defaults.SpeechModel;
                     NormalizeAppStyles(s);
                     if (s.LastUpdateCheckUtc == null) s.LastUpdateCheckUtc = "";
                     if (s.LatestKnownVersion == null) s.LatestKnownVersion = "";
@@ -168,7 +180,11 @@ namespace Yappity
                     return s;
                 }
             }
-            catch (Exception e) { Log("Settings unreadable, using defaults: " + e.Message); }
+            catch (Exception e)
+            {
+                BackupCorrupt(SettingsFile);
+                Log("Settings unreadable, using defaults: " + e.Message);
+            }
             return new Settings();
         }
 
@@ -201,13 +217,36 @@ namespace Yappity
             {
                 if (File.Exists(HistoryFile))
                 {
-                    var list = Json.Deserialize<List<HistoryEntry>>(File.ReadAllText(HistoryFile)) ?? new List<HistoryEntry>();
+                    var list = Json.Deserialize<List<HistoryEntry>>(File.ReadAllText(HistoryFile));
+                    if (list == null)
+                    {
+                        BackupCorrupt(HistoryFile);
+                        Log("History unreadable, starting fresh: empty or null JSON");
+                        return new List<HistoryEntry>();
+                    }
                     list.RemoveAll(delegate(HistoryEntry e) { return e == null; });
                     return list;
                 }
             }
-            catch (Exception e) { Log("History unreadable, starting fresh: " + e.Message); }
+            catch (Exception e)
+            {
+                BackupCorrupt(HistoryFile);
+                Log("History unreadable, starting fresh: " + e.Message);
+            }
             return new List<HistoryEntry>();
+        }
+
+        static void BackupCorrupt(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                string bad = path + ".bad";
+                if (File.Exists(bad))
+                    bad = path + ".bad." + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff");
+                File.Copy(path, bad, false);
+            }
+            catch (Exception) { }
         }
 
         public static void SaveHistory(List<HistoryEntry> items)

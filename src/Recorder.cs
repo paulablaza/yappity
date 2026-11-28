@@ -188,7 +188,12 @@ namespace Yappity
                 {
                     IntPtr p = headers[next];
                     var hdr = (Native.WAVEHDR)Marshal.PtrToStructure(p, typeof(Native.WAVEHDR));
-                    if ((hdr.dwFlags & Native.WHDR_DONE) == 0) break;
+                    if ((hdr.dwFlags & Native.WHDR_DONE) == 0)
+                    {
+                        if (requeue) break;
+                        next = (next + 1) % BufferCount;
+                        continue;
+                    }
 
                     int count = (int)hdr.dwBytesRecorded;
                     if (count > 0)
@@ -202,14 +207,16 @@ namespace Yappity
                         if (pcb != null) pcb(chunk);
                     }
 
+                    hdr.dwFlags &= ~Native.WHDR_DONE;
+                    hdr.dwBytesRecorded = 0;
+                    Marshal.StructureToPtr(hdr, p, false);
+
                     if (requeue)
                     {
-                        hdr.dwFlags &= ~Native.WHDR_DONE;
-                        hdr.dwBytesRecorded = 0;
-                        Marshal.StructureToPtr(hdr, p, false);
                         int ar = Native.waveInAddBuffer(handle, p, HeaderSize);
                         if (ar != 0)
                         {
+                            next = (next + 1) % BufferCount;
                             running = false;
                             var err = Error;
                             if (err != null) err("Microphone disconnected or stopped working (error " + ar + ").");

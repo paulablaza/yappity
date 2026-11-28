@@ -35,6 +35,8 @@ namespace Yappity
             try
             {
                 await WaitForModifiersReleased();
+                target = Native.GetForegroundWindow();
+                if (!SelfElevated && Native.IsWindowElevated(target)) return OutputResult.AdminWindow;
                 return await DeliverUnlocked(text, mode);
             }
             finally { Gate.Release(); }
@@ -152,10 +154,12 @@ namespace Yappity
             int size = Marshal.SizeOf(typeof(Native.INPUT));
             const int chunk = 12;
             int sentChars = 0;
-            for (int start = 0; start < clean.Length; start += chunk)
+            for (int start = 0; start < clean.Length; )
             {
                 if (liveGuard && (Native.GetForegroundWindow() != target || ShortcutModifierDown())) break;
                 int end = Math.Min(clean.Length, start + chunk);
+                if (end < clean.Length && char.IsHighSurrogate(clean[end - 1]) && char.IsLowSurrogate(clean[end]))
+                    end++;
                 var inputs = new List<Native.INPUT>((end - start) * 2);
                 for (int i = start; i < end; i++)
                 {
@@ -165,7 +169,8 @@ namespace Yappity
                 uint sent = Native.SendInput((uint)inputs.Count, inputs.ToArray(), size);
                 sentChars += (int)(sent / 2);
                 if (sent != inputs.Count) break;
-                if (end < clean.Length) await Task.Delay(15);
+                start = end;
+                if (start < clean.Length) await Task.Delay(15);
             }
             return sentChars;
         }
@@ -209,25 +214,26 @@ namespace Yappity
         {
             string fallbackText;
             object fallbackImage;
-            DataObject saved = Snapshot(out fallbackText, out fallbackImage);
+            object fallbackFiles;
+            DataObject saved = Snapshot(out fallbackText, out fallbackImage, out fallbackFiles);
             if (!SetText(text.Replace("\r\n", "\n").Replace("\n", "\r\n"))) return false;
             var inputs = new[] { Key(0x11, false), Key(0x56, false), Key(0x56, true), Key(0x11, true) };
             uint sent = Native.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
             if (sent != inputs.Length)
             {
-                Restore(saved, fallbackText, fallbackImage);
+                Restore(saved, fallbackText, fallbackImage, fallbackFiles);
                 return false;
             }
             if (saved != null)
             {
                 // Give the app time to read the clipboard before swapping it back.
                 await Task.Delay(700);
-                Restore(saved, fallbackText, fallbackImage);
+                Restore(saved, fallbackText, fallbackImage, fallbackFiles);
             }
             return true;
         }
 
-        static void Restore(DataObject saved, string fallbackText, object fallbackImage)
+        static void Restore(DataObject saved, string fallbackText, object fallbackImage, object fallbackFiles)
         {
             if (saved == null) return;
             try { Clipboard.SetDataObject(saved, true, 5, 100); }
@@ -238,6 +244,7 @@ namespace Yappity
                 {
                     if (fallbackText != null) Clipboard.SetDataObject(new DataObject(DataFormats.UnicodeText, fallbackText), true, 5, 100);
                     else if (fallbackImage != null) Clipboard.SetDataObject(new DataObject(DataFormats.Bitmap, fallbackImage), true, 5, 100);
+                    else if (fallbackFiles != null) Clipboard.SetDataObject(new DataObject(DataFormats.FileDrop, fallbackFiles), true, 5, 100);
                 }
                 catch (Exception ex) { Store.Log("Couldn't restore the clipboard: " + ex.Message); }
             }
@@ -257,16 +264,27 @@ namespace Yappity
             }
         }
 
-        static DataObject Snapshot(out string fallbackText, out object fallbackImage)
+        static DataObject Snapshot(out string fallbackText, out object fallbackImage, out object fallbackFiles)
         {
             fallbackText = null;
             fallbackImage = null;
+            fallbackFiles = null;
             try
             {
-                IDataObject current = Clipboard.GetDataObject();
+                IDataObject current = null;
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    try { current = Clipboard.GetDataObject(); break; }
+                    catch (Exception)
+                    {
+                        if (attempt == 5) return null;
+                        Thread.Sleep(50);
+                    }
+                }
                 if (current == null) return null;
                 try { if (current.GetDataPresent(DataFormats.UnicodeText)) fallbackText = current.GetData(DataFormats.UnicodeText) as string; } catch (Exception) { }
                 try { if (current.GetDataPresent(DataFormats.Bitmap)) fallbackImage = current.GetData(DataFormats.Bitmap); } catch (Exception) { }
+                try { if (current.GetDataPresent(DataFormats.FileDrop)) fallbackFiles = current.GetData(DataFormats.FileDrop); } catch (Exception) { }
                 var copy = new DataObject();
                 int kept = 0;
                 foreach (string format in current.GetFormats(false))

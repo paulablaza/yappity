@@ -65,6 +65,8 @@ namespace Yappity
         bool micWindowDone;
         bool micSwitching;
         bool starting;
+        bool finishing;
+        int finishingSeq;
         Task micSwitchTask = Task.CompletedTask;
         MemoryStream carriedPcm;
         int busy;      // transcriptions in flight
@@ -282,7 +284,11 @@ namespace Yappity
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Theme.Item("Quit Yappity", delegate { Quit(); }));
             tray.ContextMenuStrip = menu;
-            if (old != null) old.Dispose();
+            if (old != null)
+            {
+                if (old.Visible) old.Closed += delegate { old.Dispose(); };
+                else old.Dispose();
+            }
         }
 
         void PopulateMicMenu(ToolStripMenuItem micMenu)
@@ -358,15 +364,17 @@ namespace Yappity
             {
                 var old = window;
                 int setupStep = old.SetupStep;
+                old.SettingsView.FlushSave();
+                double left = old.Left, top = old.Top, width = old.Width, height = old.Height;
                 window = null;
+                old.Close();
                 if (setupStep > 0) ShowSetup(setupStep);
                 else ShowWindow(settingsTab);
                 window.WindowStartupLocation = System.Windows.WindowStartupLocation.Manual;
-                window.Left = old.Left;
-                window.Top = old.Top;
-                window.Width = old.Width;
-                window.Height = old.Height;
-                old.Close();
+                window.Left = left;
+                window.Top = top;
+                window.Width = width;
+                window.Height = height;
             }
         }
 
@@ -742,7 +750,7 @@ namespace Yappity
             }
             finally
             {
-                starting = false;
+                if (mySession == session) starting = false;
             }
             if (mySession != session)
             {
@@ -838,6 +846,8 @@ namespace Yappity
             lock (micGate) { switchWait = micSwitchTask; }
             Interlocked.Increment(ref session);
             starting = false;
+            finishing = false;
+            finishingSeq++;
             maxTimer.Stop();
             hook.Recording = false;
             if (switchWait != null && !switchWait.IsCompleted)
@@ -894,6 +904,8 @@ namespace Yappity
 
             Interlocked.Increment(ref session);
             starting = false;
+            finishing = false;
+            finishingSeq++;
             maxTimer.Stop();
             hook.Recording = false;
             overlay.HideNow();
@@ -921,6 +933,7 @@ namespace Yappity
 
         async void Finish()
         {
+            if (finishing) return;
             if (starting && !recorder.IsRecording)
             {
                 Interlocked.Increment(ref session);
@@ -939,32 +952,44 @@ namespace Yappity
             lock (micGate) { switching = micSwitching; switchWait = micSwitchTask; }
             if (!recorder.IsRecording && !switching) return;
 
+            finishing = true;
+            int myFinish = ++finishingSeq;
             int mine = session;
-            // Keep recording a moment so the last word is not cut off.
-            await Task.Delay(180);
-            lock (micGate) { switchWait = micSwitchTask; }
-            if (switchWait != null && !switchWait.IsCompleted)
+            byte[] pcm;
+            LocalStt.StreamSession st;
+            LiveState ls;
+            try
             {
-                try { await switchWait; } catch (Exception) { }
-            }
-            if (mine != session) return;
+                // Keep recording a moment so the last word is not cut off.
+                await Task.Delay(180);
+                lock (micGate) { switchWait = micSwitchTask; }
+                if (switchWait != null && !switchWait.IsCompleted)
+                {
+                    try { await switchWait; } catch (Exception) { }
+                }
+                if (mine != session) return;
 
-            maxTimer.Stop();
-            hook.Recording = false;
-            byte[] pcm = recorder.IsRecording ? recorder.Stop() : new byte[0];
-            if (Settings.Sounds) Sounds.PlayStop();
-            if (carriedPcm != null)
-            {
-                if (pcm.Length > 0) carriedPcm.Write(pcm, 0, pcm.Length);
-                pcm = carriedPcm.ToArray();
-                carriedPcm.Dispose();
-                carriedPcm = null;
+                maxTimer.Stop();
+                hook.Recording = false;
+                pcm = recorder.IsRecording ? recorder.Stop() : new byte[0];
+                if (Settings.Sounds) Sounds.PlayStop();
+                if (carriedPcm != null)
+                {
+                    if (pcm.Length > 0) carriedPcm.Write(pcm, 0, pcm.Length);
+                    pcm = carriedPcm.ToArray();
+                    carriedPcm.Dispose();
+                    carriedPcm = null;
+                }
+                lock (micGate) { micNames = null; }
+                st = liveStream;
+                liveStream = null;
+                ls = live;
+                live = null;
             }
-            lock (micGate) { micNames = null; }
-            var st = liveStream;
-            liveStream = null;
-            var ls = live;
-            live = null;
+            finally
+            {
+                if (myFinish == finishingSeq) finishing = false;
+            }
             string targetExe = ls != null ? ls.TargetExe : "";
             double seconds = pcm.Length / (double)Recorder.BytesPerSecond;
 

@@ -42,6 +42,7 @@ namespace Yappity
         bool tapPending;                         // toggle mode with a lone modifier key
         bool altGrCtrl;                          // synthetic Left Ctrl sent before Right Alt on AltGr layouts
         int swallowUpVk = -1;
+        bool swallowEscUp;
         int captureModifier;
         bool reinstallPending;
         IntPtr hook = IntPtr.Zero;
@@ -204,7 +205,7 @@ namespace Yappity
 
         bool IsIdleForReinstall()
         {
-            return !held && !tapPending && swallowUpVk == -1 && capture == null && !Recording && !Down(Vk);
+            return !held && !tapPending && swallowUpVk == -1 && !swallowEscUp && capture == null && !Recording && !Down(Vk);
         }
 
         void CheckHealthOnHookThread()
@@ -347,6 +348,7 @@ namespace Yappity
                         tapPending = false;
                         altGrCtrl = false;
                         swallowUpVk = -1;
+                        swallowEscUp = false;
                     }
                     var k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
                     if ((k.flags & Native.LLKHF_INJECTED) == 0 && Handle((int)k.vkCode, k.scanCode, wParam.ToInt32()))
@@ -380,6 +382,18 @@ namespace Yappity
             {
                 held = false;
                 tapPending = false;
+                if (holdMode) Raise(Released);
+            }
+
+            if (up && vk == VK_ESCAPE && swallowEscUp)
+            {
+                swallowEscUp = false;
+                if (reinstallPending && IsIdleForReinstall())
+                {
+                    reinstallPending = false;
+                    Native.PostThreadMessage(hookThreadId, WM_REINSTALL, (IntPtr)1, IntPtr.Zero);
+                }
+                return true;
             }
 
             if (up && vk == swallowUpVk)
@@ -404,7 +418,7 @@ namespace Yappity
             if (down && vk == VK_ESCAPE && Recording)
             {
                 Raise(Cancelled);
-                swallowUpVk = VK_ESCAPE;
+                swallowEscUp = true;
                 return true;
             }
 
