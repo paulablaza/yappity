@@ -58,7 +58,7 @@ to sign up for besides Groq.
 </p>
 
 While you talk, a little bubble shows up at the top of your screen with your voice level, a timer and
-Yappy-chan. It never steals focus from what you're typing in, and clicks go right through it.
+Yappy-chan. With live words turned on, you also see what you're saying as you say it. It never steals focus from what you're typing in, and clicks go right through it.
 
 **The cleanup is careful on purpose.** It only removes filler words, stutters and false starts, and
 fixes punctuation. If you say "at 3, no wait, at 4", you get "at 4". It never rewrites your
@@ -69,6 +69,8 @@ sentences, never answers a question you dictate, never translates, and never use
 ## Features
 
 - **Free.** Runs on Groq's free plan. About 2,000 recordings a day per key.
+- **Works offline too.** Pick Parakeet and it runs right on your PC, with no internet and no account. It's English only and a one-time download of about 108 MB. You can also use Groq normally and let Parakeet take over when Wi-Fi drops or Groq hits a limit.
+- **Live words.** Turn it on in Settings > Advanced and watch your words show up in the bubble while you talk (English only, one-time download).
 - **Fast.** Usually about a second from when you stop talking to when the text shows up.
 - **Tiny.** One `.exe` under 1 MB. Nothing to install, it uses the .NET that comes with Windows.
 - **Light.** About 2 MB of memory in Task Manager while it waits in your tray.
@@ -79,6 +81,7 @@ sentences, never answers a question you dictate, never translates, and never use
 - **Your shortcut, your way.** <kbd>Right Ctrl</kbd> by default. Tap it to start and stop, or switch to Hold mode and hold it while you talk. Pick another one from the presets or record any keys you want. <kbd>Esc</kbd> cancels.
 - **Long recordings.** Up to 30 minutes. Long ones get split at a pause and sent in parts.
 - **Backup model.** If the cleanup model is busy or out of free requests, Yappity tries another one, then falls back to exactly what Whisper heard.
+- **Sound detector.** Settings > Microphone shows which of your mics actually hears you, so you can pick the right one.
 - **Light and dark mode,** with a one-click switch in the window.
 
 ---
@@ -103,6 +106,7 @@ sentences, never answers a question you dictate, never translates, and never use
 2. If you use the standalone `.exe`, Windows might warn you because it isn't code signed yet.
    Click **More info**, then **Run anyway** if you trust this download. The source code is here to inspect.
 3. Grab a free key at [console.groq.com/keys](https://console.groq.com/keys). It takes about a minute.
+   Don't want an account? Pick **Offline with Parakeet** in setup instead and skip to step 5.
 4. Paste the key in Settings and press **Test**.
 5. Click into any text box, tap <kbd>Right Ctrl</kbd>, say something, and tap it again.
 
@@ -163,7 +167,7 @@ Measured on Windows 11 with `tools/benchmark.ps1`. "Task Manager" is the Memory 
 
 | | Result |
 | :--- | :--- |
-| Download size | 616 KB, one file |
+| Download size | 845 KB, one file |
 | Memory while idle in the tray | about 2 to 3 MB |
 | Memory with the window open | about 24 MB, back to idle when you close it |
 | Window opens in | under a second |
