@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -9,10 +12,9 @@ using System.Windows.Media.Animation;
 
 namespace Yappity
 {
-    // 3-step first-run setup hosted inside MainWindow:
-    //   1) Add and test your free Groq key
-    //   2) Pick your shortcut
-    //   3) Try a test yap right inside the window
+    // 2-step first-run setup hosted inside MainWindow:
+    //   1) Pick Offline (1-click Parakeet download) or Cloud (free Groq key)
+    //   2) Check your mic with a live level bar and try a test yap
     internal sealed class SetupView : Grid
     {
         readonly App app;
@@ -27,29 +29,55 @@ namespace Yappity
         readonly PillButton nextBtn = new PillButton("Next", true);
         readonly TextBlock skipBtn = K.T("Skip setup", 13, K.Muted, FontWeights.Medium);
 
-        // Step 1 controls
+        // Step 1: Engine choice (Offline vs Cloud)
+        readonly ChoiceCard offlineCard = new ChoiceCard("offline", "Offline with Parakeet", "No account needed. One-time ~108 MB download, works without internet (English only).");
+        readonly ChoiceCard cloudCard = new ChoiceCard("cloud", "Cloud, free with Groq key", "Best accuracy, supports English + Tagalog, and cleans up filler words.");
+        readonly PillButton pkDownloadBtn = new PillButton("Download (~108 MB)", true);
+        readonly PillButton pkCancelBtn = new PillButton("Cancel", false);
+        readonly Border pkReadyBadge = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 2, 7, 2), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        readonly StackPanel pkProgressBox = new StackPanel { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
+        readonly ColumnDefinition pkFillCol = new ColumnDefinition { Width = new GridLength(0, GridUnitType.Star) };
+        readonly ColumnDefinition pkRestCol = new ColumnDefinition { Width = new GridLength(100, GridUnitType.Star) };
+        readonly TextBlock pkStatus = K.Wrap("", 12.5, K.Muted);
+
         readonly Field keyField = new Field("gsk_...", false, true);
         readonly PillButton showBtn = new PillButton("Show", false);
-        readonly PillButton testBtn = new PillButton("Test", false);
         readonly TextBlock keyStatus = K.Wrap("Your key gets encrypted and stays on this PC.", 12.5, K.Muted);
 
-        // Step 2 controls
+        string selectedEngine = "offline";
+        CancellationTokenSource pkCts;
+        DateTime pkStartedUtc;
+        bool validatingKey;
+
+        // Step 2: Mic check + shortcut + test yap
+        readonly TextBlock step2Body = new TextBlock { TextWrapping = TextWrapping.Wrap, FontFamily = K.Font, FontSize = 13.5, LineHeight = 19, Foreground = K.B(K.Muted) };
+        readonly StackPanel shortcutEditor = new StackPanel { Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed };
         readonly Border shortcutButton = new Border { Cursor = Cursors.Hand, Padding = new Thickness(2), CornerRadius = new CornerRadius(9) };
         readonly KeyCaps caps = new KeyCaps();
-        readonly PillButton pressBtn = new PillButton("Press to set", false);
+        readonly PillButton pressBtn = new PillButton("Change", false);
         readonly Picker presets = new Picker();
         readonly TextBlock shortcutHint = K.Wrap("", 12.5, K.Muted);
 
-        // Step 3 controls
-        readonly TextBlock step3Body = K.Wrap("", 13.5, K.Muted);
+        readonly Picker micPicker = new Picker();
+        readonly ColumnDefinition micFillCol = new ColumnDefinition { Width = new GridLength(0, GridUnitType.Star) };
+        readonly ColumnDefinition micRestCol = new ColumnDefinition { Width = new GridLength(100, GridUnitType.Star) };
+        readonly Border micFillBar = new Border { CornerRadius = new CornerRadius(4), Background = K.B(K.Accent) };
+        readonly TextBlock micHint = K.T("Speak to check your mic...", 12, K.Muted, FontWeights.Normal);
+
         readonly TextBlock resultText = K.Wrap("Your words will show up here.", 14.5, K.Muted);
         readonly TextBlock yapStatus = K.Wrap("", 12.5, K.Muted);
 
-        FrameworkElement step1, step2, step3;
+        FrameworkElement step1, step2;
         int currentStep = 1;
         bool capturing;
+        bool testRecording;
+        int micGen;
+        Recorder micMonitor;
+        readonly object micLock = new object();
+        double smoothLevel;
         Action<string> attachedState;
         Action<string, string> attachedCompleted;
+        Action<float> attachedLevel;
 
         public int CurrentStep { get { return currentStep; } }
 
@@ -76,10 +104,8 @@ namespace Yappity
 
             step1 = BuildStep1();
             step2 = BuildStep2();
-            step3 = BuildStep3();
             stepHost.Children.Add(step1);
             stepHost.Children.Add(step2);
-            stepHost.Children.Add(step3);
             Grid.SetRow(stepHost, 1);
             Children.Add(stepHost);
 
@@ -103,44 +129,223 @@ namespace Yappity
             Grid.SetRow(bar, 2);
             Children.Add(bar);
 
-            ShowStep(initialStep < 1 || initialStep > 3 ? 1 : initialStep);
+            selectedEngine = !string.IsNullOrEmpty(app.Settings.ApiKey) ? "cloud" : "offline";
+            RefreshStep1Selection();
+            ShowStep(initialStep < 1 || initialStep > 2 ? 1 : initialStep);
+        }
+
+        sealed class ChoiceCard
+        {
+            public event Action Clicked;
+            public readonly StackPanel Root = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };
+            public readonly StackPanel Body = new StackPanel { Margin = new Thickness(28, 10, 0, 0), Visibility = Visibility.Collapsed };
+            readonly Border ring = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1.6), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 10, 0) };
+            readonly System.Windows.Shapes.Ellipse dot = new System.Windows.Shapes.Ellipse { Width = 9, Height = 9, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+
+            public ChoiceCard(string id, string title, string help)
+            {
+                ring.Child = dot;
+                ring.BorderBrush = K.B(K.Track);
+                dot.Fill = K.B(K.Accent);
+
+                var header = new Grid { Cursor = Cursors.Hand, Background = Brushes.Transparent };
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                header.Children.Add(ring);
+
+                var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                text.Children.Add(K.T(title, 14.5, K.Text, FontWeights.SemiBold));
+                var desc = K.Wrap(help, 12.5, K.Muted);
+                desc.Margin = new Thickness(0, 2, 0, 0);
+                text.Children.Add(desc);
+                Grid.SetColumn(text, 1);
+                header.Children.Add(text);
+
+                header.MouseLeftButtonUp += delegate { if (Clicked != null) Clicked(); };
+                Root.Children.Add(header);
+                Root.Children.Add(Body);
+            }
+
+            public void SetSelected(bool selected)
+            {
+                ring.BorderBrush = K.B(selected ? K.Accent : K.Track);
+                dot.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+                Body.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+            }
         }
 
         FrameworkElement BuildStep1()
         {
             var g = new Group { VerticalAlignment = VerticalAlignment.Top };
-            var stack = new StackPanel { Margin = new Thickness(18, 16, 18, 18) };
 
-            var desc = new TextBlock { TextWrapping = TextWrapping.Wrap, FontFamily = K.Font, FontSize = 13.5, LineHeight = 19, Foreground = K.B(K.Muted) };
-            desc.Inlines.Add(new Run("Yappity uses Groq's free plan to turn your voice into text. Grab a free key at "));
+            // Offline card body
+            pkReadyBadge.Background = K.B(K.Alpha(K.Success, 36));
+            pkReadyBadge.Child = K.T("Ready", 11, K.Success, FontWeights.SemiBold);
+            var pkBtnRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            pkCancelBtn.Margin = new Thickness(8, 0, 0, 0);
+            pkCancelBtn.Visibility = Visibility.Collapsed;
+            pkBtnRow.Children.Add(pkDownloadBtn);
+            pkBtnRow.Children.Add(pkCancelBtn);
+            pkBtnRow.Children.Add(pkReadyBadge);
+            offlineCard.Body.Children.Add(pkBtnRow);
+
+            var track = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = K.B(K.Track), ClipToBounds = true };
+            var barGrid = new Grid();
+            barGrid.ColumnDefinitions.Add(pkFillCol);
+            barGrid.ColumnDefinitions.Add(pkRestCol);
+            barGrid.Children.Add(new Border { CornerRadius = new CornerRadius(3), Background = K.B(K.Accent) });
+            track.Child = barGrid;
+            pkProgressBox.Children.Add(track);
+            offlineCard.Body.Children.Add(pkProgressBox);
+
+            pkStatus.Margin = new Thickness(2, 8, 2, 0);
+            offlineCard.Body.Children.Add(pkStatus);
+
+            pkDownloadBtn.Click += delegate { StartParakeetDownload(); };
+            pkCancelBtn.Click += delegate { CancelParakeetDownload(); };
+
+            // Cloud card body
+            var desc = new TextBlock { TextWrapping = TextWrapping.Wrap, FontFamily = K.Font, FontSize = 12.5, LineHeight = 18, Foreground = K.B(K.Muted) };
+            desc.Inlines.Add(new Run("Get a free key at "));
             var hl = new Hyperlink(new Run("console.groq.com/keys")) { Foreground = K.B(K.Accent), TextDecorations = null, Cursor = Cursors.Hand };
             hl.Click += delegate { OpenUrl("https://console.groq.com/keys"); };
             desc.Inlines.Add(hl);
             desc.Inlines.Add(new Run(" (takes about a minute) and paste it below."));
-            stack.Children.Add(desc);
+            cloudCard.Body.Children.Add(desc);
 
             keyField.Text = app.Settings.ApiKey;
-            var row = new Grid { Margin = new Thickness(0, 14, 0, 0) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.Children.Add(keyField);
+            var keyRow = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            keyRow.Children.Add(keyField);
             showBtn.Margin = new Thickness(8, 0, 0, 0);
-            testBtn.Margin = new Thickness(8, 0, 0, 0);
             Grid.SetColumn(showBtn, 1);
-            Grid.SetColumn(testBtn, 2);
-            row.Children.Add(showBtn);
-            row.Children.Add(testBtn);
-            stack.Children.Add(row);
+            keyRow.Children.Add(showBtn);
+            cloudCard.Body.Children.Add(keyRow);
 
-            keyStatus.Margin = new Thickness(2, 10, 2, 0);
-            stack.Children.Add(keyStatus);
-
+            keyStatus.Margin = new Thickness(2, 8, 2, 0);
+            cloudCard.Body.Children.Add(keyStatus);
             showBtn.Click += delegate { keyField.Reveal = !keyField.Reveal; showBtn.Text = keyField.Reveal ? "Hide" : "Show"; };
-            testBtn.Click += delegate { TestKeyAsync(); };
 
-            g.Add(stack);
+            offlineCard.Clicked += delegate { selectedEngine = "offline"; RefreshStep1Selection(); };
+            cloudCard.Clicked += delegate { selectedEngine = "cloud"; RefreshStep1Selection(); keyField.FocusInput(); };
+
+            g.Add(offlineCard.Root);
+            g.Add(cloudCard.Root);
             return g;
+        }
+
+        void RefreshStep1Selection()
+        {
+            offlineCard.SetSelected(selectedEngine == "offline");
+            cloudCard.SetSelected(selectedEngine == "cloud");
+
+            bool downloading = pkCts != null;
+            bool ready = ParakeetStt.IsDownloaded();
+            if (downloading)
+            {
+                pkDownloadBtn.Visibility = Visibility.Collapsed;
+                pkCancelBtn.Visibility = Visibility.Visible;
+                pkReadyBadge.Visibility = Visibility.Collapsed;
+                pkProgressBox.Visibility = Visibility.Visible;
+            }
+            else if (ready)
+            {
+                pkDownloadBtn.Visibility = Visibility.Collapsed;
+                pkCancelBtn.Visibility = Visibility.Collapsed;
+                pkReadyBadge.Visibility = Visibility.Visible;
+                pkProgressBox.Visibility = Visibility.Collapsed;
+                pkStatus.Text = "Installed on this PC (" + LocalStt.FormatSize(ParakeetStt.InstalledBytes()) + "). Click Next to test your mic.";
+                pkStatus.Foreground = K.B(K.Muted);
+            }
+            else
+            {
+                pkDownloadBtn.Text = "Download & continue (" + LocalStt.FormatSize(ParakeetStt.DownloadBytes()) + ")";
+                pkDownloadBtn.Visibility = Visibility.Visible;
+                pkCancelBtn.Visibility = Visibility.Collapsed;
+                pkReadyBadge.Visibility = Visibility.Collapsed;
+                pkProgressBox.Visibility = Visibility.Collapsed;
+                if (pkStatus.Text.Length == 0)
+                {
+                    pkStatus.Text = "Runs completely on your PC.";
+                    pkStatus.Foreground = K.B(K.Muted);
+                }
+            }
+        }
+
+        async void StartParakeetDownload()
+        {
+            if (pkCts != null) return;
+            var cts = new CancellationTokenSource();
+            pkCts = cts;
+            pkStartedUtc = DateTime.UtcNow;
+            pkFillCol.Width = new GridLength(2, GridUnitType.Star);
+            pkRestCol.Width = new GridLength(98, GridUnitType.Star);
+            pkStatus.Text = "Starting download...";
+            pkStatus.Foreground = K.B(K.Muted);
+            RefreshStep1Selection();
+
+            try
+            {
+                int lastPct = -1;
+                string lastMsg = null;
+                long lastTick = 0;
+                await ParakeetStt.EnsureDownloaded(delegate(string msg, int pct)
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    bool phaseChanged = msg != null && lastMsg != null && !msg.StartsWith("Downloading ", StringComparison.Ordinal);
+                    if (!phaseChanged && pct == lastPct && (now - lastTick) < (Stopwatch.Frequency / 10)) return;
+                    lastPct = pct;
+                    lastMsg = msg;
+                    lastTick = now;
+                    Dispatcher.BeginInvoke((Action)delegate
+                    {
+                        if (pkCts != cts) return;
+                        int clamped = Math.Max(0, Math.Min(100, pct));
+                        pkFillCol.Width = new GridLength(clamped, GridUnitType.Star);
+                        pkRestCol.Width = new GridLength(100 - clamped, GridUnitType.Star);
+                        pkStatus.Text = msg ?? "";
+                    });
+                }, cts.Token);
+
+                if (pkCts == cts)
+                {
+                    pkCts = null;
+                    app.Settings.SpeechModel = ParakeetStt.ModelId;
+                    app.Settings.LocalOnly = true;
+                    app.Settings.AutoFallback = false;
+                    app.ApplySettings();
+                    RefreshStep1Selection();
+                    if (currentStep == 1) ShowStep(2);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (pkCts == cts)
+                {
+                    pkCts = null;
+                    pkStatus.Text = "Download cancelled.";
+                    pkStatus.Foreground = K.B(K.Muted);
+                    RefreshStep1Selection();
+                }
+            }
+            catch (Exception e)
+            {
+                if (pkCts == cts)
+                {
+                    pkCts = null;
+                    pkStatus.Text = "Couldn't download: " + e.Message;
+                    pkStatus.Foreground = K.B(K.Danger);
+                    RefreshStep1Selection();
+                }
+            }
+        }
+
+        void CancelParakeetDownload()
+        {
+            if (pkCts == null) return;
+            if ((DateTime.UtcNow - pkStartedUtc).TotalMilliseconds < 400) return;
+            pkCts.Cancel();
         }
 
         FrameworkElement BuildStep2()
@@ -148,9 +353,9 @@ namespace Yappity
             var g = new Group { VerticalAlignment = VerticalAlignment.Top };
             var stack = new StackPanel { Margin = new Thickness(18, 16, 18, 18) };
 
-            var desc = K.Wrap("Right Ctrl is the default. Tap it to start talking and tap it again to stop, or press a different key below.", 13.5, K.Muted);
-            stack.Children.Add(desc);
+            stack.Children.Add(step2Body);
 
+            // Inline collapsible shortcut editor (hidden unless user clicks Change shortcut)
             presets.SetChoices(Options.Shortcuts);
             shortcutButton.Child = caps;
             shortcutButton.MouseLeftButtonUp += delegate { if (capturing) StopCapture(); else StartCapture(); };
@@ -164,37 +369,79 @@ namespace Yappity
                 app.ApplySettings();
                 StopCapture();
                 ShowShortcut(null, true);
+                RefreshStep2Copy();
             };
 
-            var row = new Grid { Margin = new Thickness(0, 16, 0, 0) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var scRow = new Grid();
+            scRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            scRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             shortcutButton.HorizontalAlignment = HorizontalAlignment.Left;
-            row.Children.Add(shortcutButton);
-
-            var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            scRow.Children.Add(shortcutButton);
+            var scRight = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             pressBtn.Margin = new Thickness(0, 0, 8, 0);
-            right.Children.Add(pressBtn);
-            right.Children.Add(presets);
-            Grid.SetColumn(right, 1);
-            row.Children.Add(right);
-            stack.Children.Add(row);
+            scRight.Children.Add(pressBtn);
+            scRight.Children.Add(presets);
+            Grid.SetColumn(scRight, 1);
+            scRow.Children.Add(scRight);
+            shortcutEditor.Children.Add(scRow);
+            shortcutHint.Margin = new Thickness(2, 8, 2, 0);
+            shortcutEditor.Children.Add(shortcutHint);
+            stack.Children.Add(shortcutEditor);
 
-            shortcutHint.Margin = new Thickness(2, 12, 2, 0);
-            stack.Children.Add(shortcutHint);
-            ShowShortcut(null, false);
+            // Microphone picker + live voice level bar
+            var micBox = new Border
+            {
+                Background = K.B(K.Surface2),
+                BorderBrush = K.B(K.Line),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 14, 0, 0),
+            };
+            var micStack = new StackPanel();
+            var micRow = new Grid();
+            micRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            micRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var micLabel = K.T("Microphone", 13, K.Text, FontWeights.SemiBold);
+            micLabel.VerticalAlignment = VerticalAlignment.Center;
+            micLabel.Margin = new Thickness(0, 0, 12, 0);
+            micRow.Children.Add(micLabel);
+            micPicker.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetColumn(micPicker, 1);
+            micRow.Children.Add(micPicker);
+            micStack.Children.Add(micRow);
 
-            g.Add(stack);
-            return g;
-        }
+            var levelTrack = new Border { Height = 8, CornerRadius = new CornerRadius(4), Background = K.B(K.Track), ClipToBounds = true, Margin = new Thickness(0, 10, 0, 0) };
+            var levelGrid = new Grid();
+            levelGrid.ColumnDefinitions.Add(micFillCol);
+            levelGrid.ColumnDefinitions.Add(micRestCol);
+            levelGrid.Children.Add(micFillBar);
+            levelTrack.Child = levelGrid;
+            micStack.Children.Add(levelTrack);
 
-        FrameworkElement BuildStep3()
-        {
-            var g = new Group { VerticalAlignment = VerticalAlignment.Top };
-            var stack = new StackPanel { Margin = new Thickness(18, 16, 18, 18) };
+            micHint.Margin = new Thickness(0, 6, 0, 0);
+            micStack.Children.Add(micHint);
+            micBox.Child = micStack;
+            stack.Children.Add(micBox);
 
-            stack.Children.Add(step3Body);
+            micPicker.Opening += RefreshMicChoices;
+            micPicker.Changed += delegate
+            {
+                string picked = micPicker.Value ?? "";
+                if (picked.Length == 0)
+                {
+                    app.Settings.MicPriority.Clear();
+                }
+                else
+                {
+                    app.Settings.MicPriority.RemoveAll(delegate(string m) { return string.Equals(m, picked, StringComparison.OrdinalIgnoreCase); });
+                    app.Settings.MicPriority.Insert(0, picked);
+                }
+                app.ApplySettings();
+                StartMicMonitor();
+            };
 
+            // Result box
             var box = new Border
             {
                 Background = K.B(K.Surface2),
@@ -202,8 +449,8 @@ namespace Yappity
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(14, 12, 14, 12),
-                MinHeight = 88,
-                Margin = new Thickness(0, 14, 0, 0),
+                MinHeight = 82,
+                Margin = new Thickness(0, 12, 0, 0),
             };
             box.Child = resultText;
             stack.Children.Add(box);
@@ -215,100 +462,133 @@ namespace Yappity
             return g;
         }
 
+        void RefreshStep2Copy()
+        {
+            step2Body.Inlines.Clear();
+            bool ready = !string.IsNullOrEmpty(app.Settings.ApiKey) || ParakeetStt.IsDownloaded() || LocalStt.IsDownloaded(app.Settings.LocalModel);
+            if (ready)
+            {
+                step2Body.Inlines.Add(new Run(app.HowTo() + " Say a quick sentence and watch it show up below. "));
+                var change = new Hyperlink(new Run("Change shortcut")) { Foreground = K.B(K.Accent), TextDecorations = null, Cursor = Cursors.Hand };
+                change.Click += delegate
+                {
+                    bool open = shortcutEditor.Visibility != Visibility.Visible;
+                    shortcutEditor.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+                    if (open) ShowShortcut(null, false);
+                    else StopCapture();
+                };
+                step2Body.Inlines.Add(change);
+            }
+            else
+            {
+                step2Body.Inlines.Add(new Run("You haven't picked Offline or added a Groq key yet. Go back to Step 1, or click Done to set it up in Settings later."));
+            }
+        }
+
         public void ShowStep(int step)
         {
-            if (currentStep == 2 && step != 2) StopCapture();
-            if (currentStep == 3 && step != 3) DetachTestYap();
+            if (currentStep == 2 && step != 2)
+            {
+                StopCapture();
+                DetachTestYap();
+                StopMicMonitor();
+            }
 
             currentStep = step;
             step1.Visibility = step == 1 ? Visibility.Visible : Visibility.Collapsed;
             step2.Visibility = step == 2 ? Visibility.Visible : Visibility.Collapsed;
-            step3.Visibility = step == 3 ? Visibility.Visible : Visibility.Collapsed;
 
-            stepLabel.Text = "Step " + step + " of 3";
+            stepLabel.Text = "Step " + step + " of 2";
             backBtn.Visibility = step > 1 ? Visibility.Visible : Visibility.Collapsed;
-            nextBtn.Text = step == 3 ? "Done" : "Next";
+            nextBtn.Text = step == 2 ? "Done" : "Next";
+            nextBtn.IsEnabled = true;
 
             if (step == 1)
             {
-                stepTitle.Text = "Add your free Groq key";
+                stepTitle.Text = "How should Yappity listen?";
                 mascotLoop.Play("wave", 150, true);
-                keyField.FocusInput();
-            }
-            else if (step == 2)
-            {
-                stepTitle.Text = "Pick your shortcut";
-                mascotLoop.Still("wave-0");
-                ShowShortcut(null, false);
+                RefreshStep1Selection();
+                if (selectedEngine == "cloud") keyField.FocusInput();
             }
             else
             {
-                stepTitle.Text = "Try a test yap";
+                stepTitle.Text = "Try a quick test yap";
                 mascotLoop.Play("dance", 170, false);
-                bool ready = !string.IsNullOrEmpty(app.Settings.ApiKey) || LocalStt.IsDownloaded(app.Settings.LocalModel) || ParakeetStt.IsDownloaded() || app.Settings.SpeechModel == ParakeetStt.ModelId;
-                step3Body.Text = ready
-                    ? app.HowTo() + " Say a quick sentence and watch it show up below."
-                    : "You haven't added a Groq key yet. Go back to Step 1 to add one, or click Done and set it up in Settings later.";
+                RefreshStep2Copy();
+                bool ready = !string.IsNullOrEmpty(app.Settings.ApiKey) || ParakeetStt.IsDownloaded() || LocalStt.IsDownloaded(app.Settings.LocalModel);
                 yapStatus.Text = ready ? "Waiting for " + app.ShortcutName + "..." : "";
                 yapStatus.Foreground = K.B(K.Muted);
+                RefreshMicChoices();
                 AttachTestYap();
+                StartMicMonitor();
             }
         }
 
-        async void TestKeyAsync()
-        {
-            testBtn.IsEnabled = false;
-            keyStatus.Text = "Checking your key with Groq...";
-            keyStatus.Foreground = K.B(K.Muted);
-            try
-            {
-                string k = keyField.Text.Trim();
-                await Groq.CheckKey(k);
-                app.Settings.ApiKey = k;
-                app.ApplySettings();
-                keyStatus.Text = "Your key works, so you're good to go.";
-                keyStatus.Foreground = K.B(K.Success);
-            }
-            catch (GroqException ex)
-            {
-                keyStatus.Text = ex.Message;
-                keyStatus.Foreground = K.B(K.Danger);
-            }
-            catch (Exception ex)
-            {
-                keyStatus.Text = "Couldn't check your key: " + ex.Message;
-                keyStatus.Foreground = K.B(K.Danger);
-            }
-            finally { testBtn.IsEnabled = true; }
-        }
-
-        void OnNext()
+        async void OnNext()
         {
             if (currentStep == 1)
             {
+                if (selectedEngine == "offline")
+                {
+                    if (ParakeetStt.IsDownloaded())
+                    {
+                        app.Settings.SpeechModel = ParakeetStt.ModelId;
+                        app.Settings.LocalOnly = true;
+                        app.Settings.AutoFallback = false;
+                        app.ApplySettings();
+                        ShowStep(2);
+                    }
+                    else if (pkCts == null)
+                    {
+                        StartParakeetDownload();
+                    }
+                    return;
+                }
+
                 string k = keyField.Text.Trim();
-                if (k.Length > 0)
+                if (k.Length == 0)
                 {
-                    app.Settings.ApiKey = k;
-                    app.ApplySettings();
-                    ShowStep(2);
+                    keyStatus.Text = "Paste your Groq key first, or pick Offline above.";
+                    keyStatus.Foreground = K.B(K.Warn);
                     return;
                 }
-                if (LocalStt.IsDownloaded(app.Settings.LocalModel) || ParakeetStt.IsDownloaded() || app.Settings.SpeechModel == ParakeetStt.ModelId)
-                {
-                    ShowStep(2);
-                    return;
-                }
-                keyStatus.Text = "Paste a key first, or click Skip setup to do this later.";
+                if (validatingKey) return;
+                validatingKey = true;
+                nextBtn.IsEnabled = false;
+                nextBtn.Text = "Checking...";
+                keyStatus.Text = "Checking your key with Groq...";
                 keyStatus.Foreground = K.B(K.Muted);
+                try
+                {
+                    await Groq.CheckKey(k);
+                    app.Settings.ApiKey = k;
+                    if (app.Settings.SpeechModel == ParakeetStt.ModelId)
+                        app.Settings.SpeechModel = Groq.SpeechModels[0].Id;
+                    app.Settings.LocalOnly = false;
+                    app.Settings.AutoFallback = false;
+                    app.ApplySettings();
+                    keyStatus.Text = "Your key works, so you're good to go.";
+                    keyStatus.Foreground = K.B(K.Success);
+                    ShowStep(2);
+                }
+                catch (GroqException ex)
+                {
+                    keyStatus.Text = ex.Message;
+                    keyStatus.Foreground = K.B(K.Danger);
+                    nextBtn.Text = "Next";
+                    nextBtn.IsEnabled = true;
+                }
+                catch (Exception ex)
+                {
+                    keyStatus.Text = "Couldn't check your key: " + ex.Message;
+                    keyStatus.Foreground = K.B(K.Danger);
+                    nextBtn.Text = "Next";
+                    nextBtn.IsEnabled = true;
+                }
+                finally { validatingKey = false; }
                 return;
             }
-            if (currentStep == 2)
-            {
-                ShowStep(3);
-                return;
-            }
-            Finish(app.History.Count == 0);
+            Finish(app.History.Count == 0 && string.IsNullOrEmpty(app.Settings.ApiKey) && !ParakeetStt.IsDownloaded());
         }
 
         void Skip()
@@ -316,7 +596,7 @@ namespace Yappity
             Cleanup();
             app.Settings.SetupCompleted = true;
             app.ApplySettings();
-            bool openSettings = string.IsNullOrEmpty(app.Settings.ApiKey) && !LocalStt.IsDownloaded(app.Settings.LocalModel) && !ParakeetStt.IsDownloaded() && app.Settings.SpeechModel != ParakeetStt.ModelId;
+            bool openSettings = string.IsNullOrEmpty(app.Settings.ApiKey) && !LocalStt.IsDownloaded(app.Settings.LocalModel) && !ParakeetStt.IsDownloaded();
             onFinish(openSettings);
         }
 
@@ -327,6 +607,120 @@ namespace Yappity
             app.ApplySettings();
             onFinish(openSettings);
         }
+
+        // ---- Mic selection and live level monitor ----
+
+        void RefreshMicChoices()
+        {
+            var connected = Recorder.ListDevices();
+            var list = new List<Choice>();
+            list.Add(new Choice("", "System default", ""));
+            string current = app.Settings.MicPriority != null && app.Settings.MicPriority.Count > 0 ? app.Settings.MicPriority[0] : "";
+            bool found = string.IsNullOrEmpty(current);
+            foreach (var d in connected)
+            {
+                list.Add(new Choice(d.Name, d.Name, ""));
+                if (!found && string.Equals(d.Name, current, StringComparison.OrdinalIgnoreCase)) found = true;
+            }
+            if (!found && !string.IsNullOrEmpty(current))
+                list.Add(new Choice(current, current + " (not connected)", ""));
+            micPicker.SetChoices(list.ToArray());
+            micPicker.Value = current;
+        }
+
+        uint ResolveSelectedMicId()
+        {
+            string preferred = app.Settings.MicPriority != null && app.Settings.MicPriority.Count > 0 ? app.Settings.MicPriority[0] : "";
+            if (!string.IsNullOrEmpty(preferred))
+            {
+                foreach (var d in Recorder.ListDevices())
+                    if (string.Equals(d.Name, preferred, StringComparison.OrdinalIgnoreCase)) return d.Id;
+            }
+            return Native.WAVE_MAPPER;
+        }
+
+        void StartMicMonitor()
+        {
+            StopMicMonitor();
+            if (currentStep != 2 || testRecording) return;
+            int gen = Interlocked.Increment(ref micGen);
+            smoothLevel = 0;
+            UpdateMicLevelUi(0);
+            micHint.Text = "Speak to check your mic...";
+            micHint.Foreground = K.B(K.Muted);
+
+            Task.Run(delegate
+            {
+                if (gen != Thread.VolatileRead(ref micGen) || testRecording) return;
+                var rec = new Recorder();
+                rec.LevelChanged = delegate(float lvl)
+                {
+                    if (gen != Thread.VolatileRead(ref micGen)) return;
+                    Dispatcher.BeginInvoke((Action)delegate
+                    {
+                        if (gen == micGen && currentStep == 2 && !testRecording)
+                            UpdateMicLevelUi(lvl);
+                    });
+                };
+                try
+                {
+                    uint devId = ResolveSelectedMicId();
+                    lock (micLock)
+                    {
+                        if (gen != Thread.VolatileRead(ref micGen) || testRecording) return;
+                        rec.Start(devId);
+                        micMonitor = rec;
+                    }
+                }
+                catch (Exception e)
+                {
+                    try { if (rec.IsRecording) rec.Stop(); } catch (Exception) { }
+                    Dispatcher.BeginInvoke((Action)delegate
+                    {
+                        if (gen == micGen && currentStep == 2)
+                        {
+                            micHint.Text = "Couldn't open microphone: " + e.Message;
+                            micHint.Foreground = K.B(K.Warn);
+                        }
+                    });
+                }
+            });
+        }
+
+        void StopMicMonitor()
+        {
+            Interlocked.Increment(ref micGen);
+            Recorder r;
+            lock (micLock)
+            {
+                r = micMonitor;
+                micMonitor = null;
+            }
+            if (r != null)
+            {
+                try { if (r.IsRecording) r.Stop(); } catch (Exception) { }
+            }
+        }
+
+        void UpdateMicLevelUi(float lvl)
+        {
+            smoothLevel = Math.Max(lvl, smoothLevel * 0.65);
+            int pct = (int)Math.Max(0, Math.Min(100, Math.Round(smoothLevel * 100)));
+            micFillCol.Width = new GridLength(pct, GridUnitType.Star);
+            micRestCol.Width = new GridLength(100 - pct, GridUnitType.Star);
+            if (smoothLevel >= 0.14)
+            {
+                micFillBar.Background = K.B(K.Success);
+                micHint.Text = "Mic is hearing you.";
+                micHint.Foreground = K.B(K.Success);
+            }
+            else
+            {
+                micFillBar.Background = K.B(K.Accent);
+            }
+        }
+
+        // ---- Inline shortcut capture ----
 
         void StartCapture()
         {
@@ -351,6 +745,8 @@ namespace Yappity
                     app.Settings.ShortcutMods = mods;
                     app.ApplySettings();
                     saved = true;
+                    RefreshStep2Copy();
+                    if (!testRecording) yapStatus.Text = "Waiting for " + app.ShortcutName + "...";
                 }
                 ShowShortcut(problem, saved);
             });
@@ -395,11 +791,14 @@ namespace Yappity
             {
                 if (state == "listening")
                 {
+                    testRecording = true;
+                    StopMicMonitor();
                     yapStatus.Text = "Listening...";
                     yapStatus.Foreground = K.B(K.Accent);
                 }
                 else if (state == "working")
                 {
+                    testRecording = false;
                     yapStatus.Text = "Writing it down...";
                     yapStatus.Foreground = K.B(K.Muted);
                 }
@@ -410,17 +809,22 @@ namespace Yappity
                 }
                 else if (state == "silence")
                 {
-                    yapStatus.Text = "Didn't hear anything. Check your mic and try again.";
+                    testRecording = false;
+                    yapStatus.Text = "Didn't hear anything. Check your mic above and try again.";
                     yapStatus.Foreground = K.B(K.Warn);
+                    StartMicMonitor();
                 }
                 else if (state == "cancelled")
                 {
+                    testRecording = false;
                     yapStatus.Text = "Waiting for " + app.ShortcutName + "...";
                     yapStatus.Foreground = K.B(K.Muted);
+                    StartMicMonitor();
                 }
             };
             attachedCompleted = delegate(string text, string error)
             {
+                testRecording = false;
                 if (!string.IsNullOrEmpty(error))
                 {
                     yapStatus.Text = error;
@@ -433,23 +837,38 @@ namespace Yappity
                     yapStatus.Text = "Nice, that worked! You're all set.";
                     yapStatus.Foreground = K.B(K.Success);
                 }
+                StartMicMonitor();
+            };
+            attachedLevel = delegate(float lvl)
+            {
+                Dispatcher.BeginInvoke((Action)delegate
+                {
+                    if (currentStep == 2 && testRecording)
+                        UpdateMicLevelUi(lvl);
+                });
             };
             app.TestYapState = attachedState;
             app.TestYapCompleted = attachedCompleted;
+            app.TestYapLevel = attachedLevel;
         }
 
         void DetachTestYap()
         {
             if (object.ReferenceEquals(app.TestYapCompleted, attachedCompleted)) app.TestYapCompleted = null;
             if (object.ReferenceEquals(app.TestYapState, attachedState)) app.TestYapState = null;
+            if (object.ReferenceEquals(app.TestYapLevel, attachedLevel)) app.TestYapLevel = null;
             attachedCompleted = null;
             attachedState = null;
+            attachedLevel = null;
+            testRecording = false;
         }
 
         public void Cleanup()
         {
+            if (pkCts != null) { pkCts.Cancel(); pkCts = null; }
             StopCapture();
             DetachTestYap();
+            StopMicMonitor();
         }
 
         static void OpenUrl(string url)
