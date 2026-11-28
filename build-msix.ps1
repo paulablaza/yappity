@@ -68,6 +68,34 @@ try {
     $zip.Dispose()
 }
 
+# Bundle the sherpa-onnx (Parakeet) native DLLs too, in a sherpa\ subfolder so its
+# onnxruntime.dll never collides with Moonshine's. Same pinned file as ParakeetStt.RuntimeUrl.
+$sherpaUrl = 'https://api.nuget.org/v3-flatcontainer/org.k2fsa.sherpa.onnx.runtime.win-x64/2.0.3/org.k2fsa.sherpa.onnx.runtime.win-x64.2.0.3.nupkg'
+$sherpaSha = '81700A55C167E09500EE0F528BFC333E97F052FAFFE58BC8BE78779AD90DC3CF'
+$sherpaPkg = Join-Path $PSScriptRoot '.tools\org.k2fsa.sherpa.onnx.runtime.win-x64.2.0.3.nupkg'
+if (-not (Test-Path $sherpaPkg)) {
+    Write-Host "Downloading sherpa-onnx native runtime package..."
+    Invoke-WebRequest $sherpaUrl -OutFile $sherpaPkg -UseBasicParsing
+}
+$actualSha = (Get-FileHash $sherpaPkg -Algorithm SHA256).Hash
+if ($actualSha -ne $sherpaSha) {
+    Remove-Item $sherpaPkg -Force -ErrorAction SilentlyContinue
+    throw "sherpa-onnx package checksum mismatch ($actualSha vs $sherpaSha)"
+}
+$sherpaDir = Join-Path $stage 'sherpa'
+New-Item -ItemType Directory -Force $sherpaDir | Out-Null
+$zip = [System.IO.Compression.ZipFile]::OpenRead($sherpaPkg)
+try {
+    foreach ($entryName in 'runtimes/win-x64/native/sherpa-onnx-c-api.dll', 'runtimes/win-x64/native/onnxruntime.dll') {
+        $entry = $zip.GetEntry($entryName)
+        if (-not $entry) { throw "Missing $entryName in sherpa-onnx package" }
+        $destFile = Join-Path $sherpaDir ([System.IO.Path]::GetFileName($entryName))
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destFile, $true)
+    }
+} finally {
+    $zip.Dispose()
+}
+
 (Get-Content packaging\AppxManifest.xml -Raw).Replace('$VERSION$', $version).Replace('$ARCH$', $Arch) |
     Set-Content (Join-Path $stage 'AppxManifest.xml') -Encoding UTF8
 
