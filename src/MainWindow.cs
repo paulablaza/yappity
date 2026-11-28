@@ -93,6 +93,7 @@ namespace Yappity
         readonly HistoryPage history;
         readonly SettingsPage settings;
         SetupView setupView;
+        double normalHeight = 720;
 
         public int SetupStep { get { return setupView != null && setupView.Visibility == Visibility.Visible ? setupView.CurrentStep : 0; } }
         internal SettingsPage SettingsView { get { return settings; } }
@@ -247,12 +248,15 @@ namespace Yappity
 
         public void ShowSetup(int step)
         {
+            if (setupView == null) normalHeight = Height;
             CloseSetup();
             settings.StopCapture();
             settings.FlushSave();
             tabs.Visibility = Visibility.Collapsed;
             history.Visibility = Visibility.Collapsed;
             settings.Visibility = Visibility.Collapsed;
+            MinHeight = 460;
+            Height = 520;
             setupView = new SetupView(app, delegate(bool openSettings)
             {
                 CloseSetup();
@@ -273,6 +277,8 @@ namespace Yappity
             body.Children.Remove(setupView);
             setupView = null;
             tabs.Visibility = Visibility.Visible;
+            MinHeight = 520;
+            Height = normalHeight;
         }
 
         public void RefreshUpdateNotice()

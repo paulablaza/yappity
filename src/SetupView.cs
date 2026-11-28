@@ -20,8 +20,6 @@ namespace Yappity
         readonly App app;
         readonly Action<bool> onFinish;
 
-        readonly Image mascot = new Image { Height = 64, Margin = new Thickness(0, 0, 14, 0) };
-        readonly FrameLoop mascotLoop;
         readonly TextBlock stepLabel = K.T("", 12.5, K.Muted, FontWeights.SemiBold);
         readonly TextBlock stepTitle = K.T("", 19, K.Text, FontWeights.Bold);
         readonly Grid stepHost = new Grid();
@@ -32,7 +30,7 @@ namespace Yappity
         // Step 1: Engine choice (Offline vs Cloud)
         readonly ChoiceCard offlineCard = new ChoiceCard("offline", "Offline with Parakeet", "No account needed. One-time ~108 MB download, works without internet (English only).");
         readonly ChoiceCard cloudCard = new ChoiceCard("cloud", "Cloud, free with Groq key", "Best accuracy, supports English + Tagalog, and cleans up filler words.");
-        readonly PillButton pkDownloadBtn = new PillButton("Download (~108 MB)", true);
+        readonly StackPanel pkBtnRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         readonly PillButton pkCancelBtn = new PillButton("Cancel", false);
         readonly Border pkReadyBadge = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 2, 7, 2), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         readonly StackPanel pkProgressBox = new StackPanel { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
@@ -90,17 +88,12 @@ namespace Yappity
             RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            // Top strip
-            var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 16), VerticalAlignment = VerticalAlignment.Center };
-            RenderOptions.SetBitmapScalingMode(mascot, BitmapScalingMode.HighQuality);
-            mascotLoop = new FrameLoop(mascot);
-            top.Children.Add(mascot);
-            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            // Top strip (header already shows Yappy-chan)
+            var titleStack = new StackPanel { Margin = new Thickness(2, 0, 0, 14), VerticalAlignment = VerticalAlignment.Center };
             titleStack.Children.Add(stepLabel);
             stepTitle.Margin = new Thickness(0, 2, 0, 0);
             titleStack.Children.Add(stepTitle);
-            top.Children.Add(titleStack);
-            Children.Add(top);
+            Children.Add(titleStack);
 
             step1 = BuildStep1();
             step2 = BuildStep2();
@@ -129,7 +122,9 @@ namespace Yappity
             Grid.SetRow(bar, 2);
             Children.Add(bar);
 
-            selectedEngine = !string.IsNullOrEmpty(app.Settings.ApiKey) ? "cloud" : "offline";
+            selectedEngine = (app.Settings.LocalOnly || app.Settings.SpeechModel == ParakeetStt.ModelId)
+                ? "offline"
+                : (!string.IsNullOrEmpty(app.Settings.ApiKey) ? "cloud" : "offline");
             RefreshStep1Selection();
             ShowStep(initialStep < 1 || initialStep > 2 ? 1 : initialStep);
         }
@@ -178,13 +173,10 @@ namespace Yappity
         {
             var g = new Group { VerticalAlignment = VerticalAlignment.Top };
 
-            // Offline card body
+            // Offline card body (only shown while downloading, ready, or showing an error)
             pkReadyBadge.Background = K.B(K.Alpha(K.Success, 36));
             pkReadyBadge.Child = K.T("Ready", 11, K.Success, FontWeights.SemiBold);
-            var pkBtnRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            pkCancelBtn.Margin = new Thickness(8, 0, 0, 0);
             pkCancelBtn.Visibility = Visibility.Collapsed;
-            pkBtnRow.Children.Add(pkDownloadBtn);
             pkBtnRow.Children.Add(pkCancelBtn);
             pkBtnRow.Children.Add(pkReadyBadge);
             offlineCard.Body.Children.Add(pkBtnRow);
@@ -198,10 +190,9 @@ namespace Yappity
             pkProgressBox.Children.Add(track);
             offlineCard.Body.Children.Add(pkProgressBox);
 
-            pkStatus.Margin = new Thickness(2, 8, 2, 0);
+            pkStatus.Margin = new Thickness(2, 6, 2, 0);
             offlineCard.Body.Children.Add(pkStatus);
 
-            pkDownloadBtn.Click += delegate { StartParakeetDownload(); };
             pkCancelBtn.Click += delegate { CancelParakeetDownload(); };
 
             // Cloud card body
@@ -226,6 +217,10 @@ namespace Yappity
             keyStatus.Margin = new Thickness(2, 8, 2, 0);
             cloudCard.Body.Children.Add(keyStatus);
             showBtn.Click += delegate { keyField.Reveal = !keyField.Reveal; showBtn.Text = keyField.Reveal ? "Hide" : "Show"; };
+            keyField.KeyDown += delegate(object s, KeyEventArgs ev)
+            {
+                if (ev.Key == Key.Enter && currentStep == 1 && selectedEngine == "cloud") { ev.Handled = true; OnNext(); }
+            };
 
             offlineCard.Clicked += delegate { selectedEngine = "offline"; RefreshStep1Selection(); };
             cloudCard.Clicked += delegate { selectedEngine = "cloud"; RefreshStep1Selection(); keyField.FocusInput(); };
@@ -244,31 +239,60 @@ namespace Yappity
             bool ready = ParakeetStt.IsDownloaded();
             if (downloading)
             {
-                pkDownloadBtn.Visibility = Visibility.Collapsed;
+                pkBtnRow.Visibility = Visibility.Visible;
                 pkCancelBtn.Visibility = Visibility.Visible;
                 pkReadyBadge.Visibility = Visibility.Collapsed;
                 pkProgressBox.Visibility = Visibility.Visible;
+                pkStatus.Visibility = Visibility.Visible;
+                if (selectedEngine == "offline") offlineCard.Body.Visibility = Visibility.Visible;
             }
             else if (ready)
             {
-                pkDownloadBtn.Visibility = Visibility.Collapsed;
+                pkBtnRow.Visibility = Visibility.Visible;
                 pkCancelBtn.Visibility = Visibility.Collapsed;
                 pkReadyBadge.Visibility = Visibility.Visible;
                 pkProgressBox.Visibility = Visibility.Collapsed;
                 pkStatus.Text = "Installed on this PC (" + LocalStt.FormatSize(ParakeetStt.InstalledBytes()) + "). Click Next to test your mic.";
                 pkStatus.Foreground = K.B(K.Muted);
+                pkStatus.Visibility = Visibility.Visible;
+                if (selectedEngine == "offline") offlineCard.Body.Visibility = Visibility.Visible;
             }
             else
             {
-                pkDownloadBtn.Text = "Download & continue (" + LocalStt.FormatSize(ParakeetStt.DownloadBytes()) + ")";
-                pkDownloadBtn.Visibility = Visibility.Visible;
+                pkBtnRow.Visibility = Visibility.Collapsed;
                 pkCancelBtn.Visibility = Visibility.Collapsed;
                 pkReadyBadge.Visibility = Visibility.Collapsed;
                 pkProgressBox.Visibility = Visibility.Collapsed;
-                if (pkStatus.Text.Length == 0)
+                bool hasStatus = !string.IsNullOrEmpty(pkStatus.Text);
+                pkStatus.Visibility = hasStatus ? Visibility.Visible : Visibility.Collapsed;
+                if (selectedEngine == "offline")
+                    offlineCard.Body.Visibility = hasStatus ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (currentStep == 1)
+            {
+                if (selectedEngine == "offline")
                 {
-                    pkStatus.Text = "Runs completely on your PC.";
-                    pkStatus.Foreground = K.B(K.Muted);
+                    if (downloading)
+                    {
+                        nextBtn.Text = "Downloading...";
+                        nextBtn.IsEnabled = false;
+                    }
+                    else if (ready)
+                    {
+                        nextBtn.Text = "Next";
+                        nextBtn.IsEnabled = true;
+                    }
+                    else
+                    {
+                        nextBtn.Text = "Download & continue";
+                        nextBtn.IsEnabled = true;
+                    }
+                }
+                else
+                {
+                    nextBtn.Text = validatingKey ? "Checking..." : "Next";
+                    nextBtn.IsEnabled = !validatingKey;
                 }
             }
         }
@@ -311,12 +335,19 @@ namespace Yappity
                 if (pkCts == cts)
                 {
                     pkCts = null;
-                    app.Settings.SpeechModel = ParakeetStt.ModelId;
-                    app.Settings.LocalOnly = true;
-                    app.Settings.AutoFallback = false;
-                    app.ApplySettings();
-                    RefreshStep1Selection();
-                    if (currentStep == 1) ShowStep(2);
+                    if (currentStep == 1 && selectedEngine == "offline")
+                    {
+                        app.Settings.SpeechModel = ParakeetStt.ModelId;
+                        app.Settings.LocalOnly = true;
+                        app.Settings.AutoFallback = false;
+                        app.ApplySettings();
+                        RefreshStep1Selection();
+                        ShowStep(2);
+                    }
+                    else
+                    {
+                        RefreshStep1Selection();
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -500,14 +531,12 @@ namespace Yappity
             if (step == 1)
             {
                 stepTitle.Text = "How should Yappity listen?";
-                mascotLoop.Play("wave", 150, true);
                 RefreshStep1Selection();
                 if (selectedEngine == "cloud") keyField.FocusInput();
             }
             else
             {
                 stepTitle.Text = "Try a quick test yap";
-                mascotLoop.Play("dance", 170, false);
                 RefreshStep2Copy();
                 bool ready = !string.IsNullOrEmpty(app.Settings.ApiKey) || ParakeetStt.IsDownloaded() || LocalStt.IsDownloaded(app.Settings.LocalModel);
                 yapStatus.Text = ready ? "Waiting for " + app.ShortcutName + "..." : "";
