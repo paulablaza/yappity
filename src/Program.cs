@@ -121,6 +121,20 @@ namespace Yappity
                 return TestFile(args[1], args[2]);
             if (args.Length >= 3 && args[0] == "--record-test")
                 return TestRecord(double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture), args[2]);
+            if (args.Length >= 1 && args[0] == "--mic-info")
+            {
+                var sb = new StringBuilder();
+                string def = Recorder.DefaultDeviceName();
+                sb.AppendLine("DefaultDeviceName: " + (def ?? "(null)"));
+                var devs = Recorder.ListDevices();
+                sb.AppendLine("Devices (" + devs.Count + "):");
+                foreach (var d in devs)
+                    sb.AppendLine("  [" + d.Id + "] " + d.Name);
+                string text = sb.ToString();
+                if (args.Length >= 2) File.WriteAllText(args[1], text, Encoding.UTF8);
+                Console.Write(text);
+                return 0;
+            }
 
             bool first;
             // One copy per data folder, so a test copy with YAPPITY_HOME can run next to the real one.

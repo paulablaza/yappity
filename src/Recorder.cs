@@ -38,6 +38,23 @@ namespace Yappity
             return list;
         }
 
+        public static string DefaultDeviceName()
+        {
+            try
+            {
+                uint devId, flags;
+                if (Native.waveInMessage(new IntPtr(-1), Native.DRVM_MAPPER_PREFERRED_GET, out devId, out flags) != 0)
+                    return null;
+                if (devId == Native.WAVE_MAPPER)
+                    return null;
+                var caps = new Native.WAVEINCAPS();
+                if (Native.waveInGetDevCapsW((IntPtr)devId, ref caps, (uint)CapsSize) == 0 && !string.IsNullOrWhiteSpace(caps.szPname))
+                    return caps.szPname.Trim();
+            }
+            catch (Exception) { }
+            return null;
+        }
+
         IntPtr handle = IntPtr.Zero;
         IntPtr[] headers;
         AutoResetEvent signal;

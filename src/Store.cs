@@ -36,6 +36,7 @@ namespace Yappity
         public string LastUpdateCheckUtc { get; set; }
         public string LatestKnownVersion { get; set; }
         public string LatestKnownUrl { get; set; }
+        public string LastMicName { get; set; }
 
         public Settings()
         {
@@ -63,6 +64,7 @@ namespace Yappity
             LastUpdateCheckUtc = "";
             LatestKnownVersion = "";
             LatestKnownUrl = "";
+            LastMicName = "";
         }
 
         [ScriptIgnore]
@@ -165,6 +167,7 @@ namespace Yappity
                     if (s.LastUpdateCheckUtc == null) s.LastUpdateCheckUtc = "";
                     if (s.LatestKnownVersion == null) s.LatestKnownVersion = "";
                     if (s.LatestKnownUrl == null) s.LatestKnownUrl = "";
+                    if (s.LastMicName == null) s.LastMicName = "";
                     return s;
                 }
             }

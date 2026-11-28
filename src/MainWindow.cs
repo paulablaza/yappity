@@ -286,6 +286,21 @@ namespace Yappity
             settings.RefreshAboutLinks();
         }
 
+        public void ShowMicSection()
+        {
+            settings.ScrollToMic();
+        }
+
+        public void RefreshMicUi()
+        {
+            settings.RefreshMicUi();
+        }
+
+        public void RefreshMicNotice()
+        {
+            settings.RefreshMicNotice();
+        }
+
         void Switch(bool showSettings)
         {
             FrameworkElement show = showSettings ? (FrameworkElement)settings : history;
@@ -752,6 +767,12 @@ namespace Yappity
         readonly Picker style = new Picker(), language = new Picker();
         readonly TextBlock styleHint = K.Wrap("", 12.5, K.Muted), languageHint = K.Wrap("", 12.5, K.Muted);
 
+        readonly TextBlock micHeading;
+        readonly Group gMicBasic = new Group();
+        readonly StackPanel micNoticePanel = new StackPanel { Visibility = Visibility.Collapsed };
+        readonly TextBlock micNoticeText = K.Wrap("", 12.5, K.Text);
+        readonly PillButton useActualMic = new PillButton("Use", true);
+        readonly PillButton dismissMicNotice = new PillButton("Dismiss", false);
         readonly Picker basicMic = new Picker();
         readonly StackPanel micList = new StackPanel();
         readonly Picker addMic = new Picker();
@@ -876,10 +897,48 @@ namespace Yappity
             styleLangGroup.Add(Group.Row("Language", languageHint, language));
             page.Children.Add(styleLangGroup);
 
-            // 4. Microphone (single simple picker)
-            page.Children.Add(Heading("Microphone"));
-            var gMicBasic = new Group();
-            gMicBasic.Add(Group.Row("Microphone", K.Wrap("Choose which mic Yappity listens to.", 12.5, K.Muted), basicMic));
+            // 4. Microphone (single simple picker + optional mismatch notice)
+            micHeading = Heading("Microphone");
+            page.Children.Add(micHeading);
+            var noticeBox = new Border
+            {
+                Background = K.B(K.Alpha(K.Warn, K.Dark ? (byte)24 : (byte)16)),
+                CornerRadius = new CornerRadius(13, 13, 0, 0),
+                Padding = new Thickness(16, 12, 14, 12),
+            };
+            var noticeStack = new StackPanel();
+            var noticeTop = new Grid();
+            noticeTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            noticeTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var noticeDot = new Ellipse
+            {
+                Width = 8,
+                Height = 8,
+                Fill = K.B(K.Warn),
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 5, 10, 0),
+            };
+            noticeTop.Children.Add(noticeDot);
+            Grid.SetColumn(micNoticeText, 1);
+            noticeTop.Children.Add(micNoticeText);
+            noticeStack.Children.Add(noticeTop);
+
+            useActualMic.Padding = new Thickness(12, 5, 12, 6);
+            dismissMicNotice.Padding = new Thickness(12, 5, 12, 6);
+            dismissMicNotice.Margin = new Thickness(8, 0, 0, 0);
+            var noticeBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 9, 0, 0) };
+            noticeBtns.Children.Add(useActualMic);
+            noticeBtns.Children.Add(dismissMicNotice);
+            noticeStack.Children.Add(noticeBtns);
+            noticeBox.Child = noticeStack;
+
+            micNoticePanel.Children.Add(noticeBox);
+            micNoticePanel.Children.Add(new Rectangle { Height = 1, Fill = K.B(K.Line), Margin = new Thickness(16, 0, 0, 0) });
+
+            var micBasicBlock = new StackPanel();
+            micBasicBlock.Children.Add(micNoticePanel);
+            micBasicBlock.Children.Add(Group.Row("Microphone", K.Wrap("Choose which mic Yappity listens to.", 12.5, K.Muted), basicMic));
+            gMicBasic.Add(micBasicBlock);
             page.Children.Add(gMicBasic);
 
             // 5. Dictionary
@@ -984,21 +1043,17 @@ namespace Yappity
             };
             sounds.Changed += delegate { Changed(); };
             basicMic.Opening += RefreshBasicMicChoices;
-            basicMic.Changed += delegate
+            basicMic.Changed += delegate { app.UseMic(basicMic.Value); };
+            useActualMic.Click += delegate
             {
-                string picked = basicMic.Value ?? "";
-                if (picked.Length == 0)
-                {
-                    app.Settings.MicPriority.Clear();
-                }
-                else
-                {
-                    app.Settings.MicPriority.RemoveAll(delegate(string m) { return string.Equals(m, picked, StringComparison.OrdinalIgnoreCase); });
-                    app.Settings.MicPriority.Insert(0, picked);
-                }
-                Store.SaveSettings(app.Settings);
-                RebuildMicList();
-                RefreshAddMicChoices();
+                string actual = app.LastMicMismatchActual;
+                if (!string.IsNullOrEmpty(actual)) app.UseMic(actual);
+                else { app.ClearMicNotice(); RefreshMicNotice(); }
+            };
+            dismissMicNotice.Click += delegate
+            {
+                app.ClearMicNotice();
+                RefreshMicNotice();
             };
             addMic.Opening += RefreshAddMicChoices;
             addMic.Changed += delegate
@@ -1419,9 +1474,7 @@ namespace Yappity
         public void Opened()
         {
             Usage();
-            RefreshBasicMicChoices();
-            RebuildMicList();
-            RefreshAddMicChoices();
+            RefreshMicUi();
             RebuildAppStyles();
             RefreshSpotButton();
             RefreshAboutLinks();
@@ -1430,6 +1483,38 @@ namespace Yappity
                 var ignored = app.RefreshUpdateAsync();
             }
             if (engineMode != "offline" && key.Text.Length == 0) key.FocusInput();
+        }
+
+        public void RefreshMicUi()
+        {
+            RefreshBasicMicChoices();
+            RebuildMicList();
+            RefreshAddMicChoices();
+            RefreshMicNotice();
+        }
+
+        public void RefreshMicNotice()
+        {
+            string actual = app.LastMicMismatchActual;
+            string expected = app.LastMicMismatchExpected;
+            if (string.IsNullOrEmpty(actual) || string.IsNullOrEmpty(expected))
+            {
+                micNoticePanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            micNoticeText.Text = "Your last yap used " + actual + ", not " + expected + ".";
+            useActualMic.Text = "Use " + actual;
+            micNoticePanel.Visibility = Visibility.Visible;
+        }
+
+        public void ScrollToMic()
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)delegate
+            {
+                UpdateLayout();
+                gMicBasic.BringIntoView();
+                micHeading.BringIntoView();
+            });
         }
 
         public void Reload() { Load(); }

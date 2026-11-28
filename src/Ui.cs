@@ -138,14 +138,48 @@ namespace Yappity
             public override Color MenuItemPressedGradientEnd { get { return SurfaceHover; } }
             public override Color SeparatorDark { get { return Border; } }
             public override Color SeparatorLight { get { return Surface; } }
+            public override Color CheckBackground { get { return Color.Transparent; } }
+            public override Color CheckSelectedBackground { get { return Color.Transparent; } }
+            public override Color CheckPressedBackground { get { return Color.Transparent; } }
+        }
+
+        sealed class MenuRenderer : ToolStripProfessionalRenderer
+        {
+            public MenuRenderer() : base(new MenuColors()) { RoundedEdges = false; }
+
+            protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+            {
+                e.ArrowColor = Text;
+                base.OnRenderArrow(e);
+            }
+
+            protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var r = e.ImageRectangle;
+                float cx = r.Left + r.Width * 0.5f;
+                float cy = r.Top + r.Height * 0.5f;
+                float u = Math.Min(r.Width, r.Height) * 0.25f;
+                using (var p = new Pen(Accent, Math.Max(1.6f, Scale * 1.6f)))
+                {
+                    p.StartCap = LineCap.Round;
+                    p.EndCap = LineCap.Round;
+                    p.LineJoin = LineJoin.Round;
+                    g.DrawLines(p, new[]
+                    {
+                        new PointF(cx - u * 1.1f, cy + u * 0.1f),
+                        new PointF(cx - u * 0.25f, cy + u * 0.95f),
+                        new PointF(cx + u * 1.15f, cy - u * 0.85f),
+                    });
+                }
+            }
         }
 
         public static ContextMenuStrip Menu()
         {
             var m = new ContextMenuStrip();
-            var r = new ToolStripProfessionalRenderer(new MenuColors());
-            r.RoundedEdges = false;
-            m.Renderer = r;
+            m.Renderer = new MenuRenderer();
             m.BackColor = Surface;
             m.ForeColor = Text;
             m.Font = F(9.5f);
@@ -158,6 +192,21 @@ namespace Yappity
             var i = new ToolStripMenuItem(text, null, click);
             i.ForeColor = Text;
             i.Padding = new Padding(S(4), S(3), S(14), S(3));
+            return i;
+        }
+
+        public static ToolStripMenuItem Submenu(string text)
+        {
+            var i = Item(text, null);
+            var drop = i.DropDown as ToolStripDropDownMenu;
+            if (drop != null)
+            {
+                drop.ShowImageMargin = false;
+                drop.ShowCheckMargin = true;
+                drop.BackColor = Surface;
+                drop.ForeColor = Text;
+                drop.Font = F(9.5f);
+            }
             return i;
         }
     }

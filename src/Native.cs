@@ -210,6 +210,7 @@ namespace Yappity
 
         // ---- Microphone (waveIn) ----
         public const uint WAVE_MAPPER = 0xFFFFFFFF;
+        public const uint DRVM_MAPPER_PREFERRED_GET = 0x2015;
         public const uint CALLBACK_EVENT = 0x00050000;
         public const uint WHDR_DONE = 0x00000001;
 
@@ -280,6 +281,9 @@ namespace Yappity
 
         [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
         public static extern int waveInGetDevCapsW(IntPtr uDeviceID, ref WAVEINCAPS pwic, uint cbwic);
+
+        [DllImport("winmm.dll")]
+        public static extern int waveInMessage(IntPtr hwi, uint uMsg, out uint dw1, out uint dw2);
 
         // ---- Foreground app detection (Style per app) ----
         public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;

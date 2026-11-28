@@ -459,16 +459,7 @@ namespace Yappity
             micPicker.Opening += RefreshMicChoices;
             micPicker.Changed += delegate
             {
-                string picked = micPicker.Value ?? "";
-                if (picked.Length == 0)
-                {
-                    app.Settings.MicPriority.Clear();
-                }
-                else
-                {
-                    app.Settings.MicPriority.RemoveAll(delegate(string m) { return string.Equals(m, picked, StringComparison.OrdinalIgnoreCase); });
-                    app.Settings.MicPriority.Insert(0, picked);
-                }
+                app.UseMic(micPicker.Value);
                 app.ApplySettings();
                 StartMicMonitor();
             };
