@@ -43,27 +43,10 @@ namespace Yappity
         IntPtr winEventHook;
         MainWindow window;
         DateTime startedAt;
-        // Why a yap used a mic the user may not expect.
-        // 'a' = the picked mic didn't answer, 'b' = Windows switched its default,
-        // 'c' = the picked mic is not the Windows default.
-        internal sealed class MicAlertInfo
-        {
-            public readonly char Kind;
-            public readonly string Actual;
-            public readonly string Other;
-            public MicAlertInfo(char kind, string actual, string other)
-            {
-                Kind = kind;
-                Actual = actual;
-                Other = other;
-            }
-        }
-
         sealed class LiveState
         {
             public readonly int Session;
             public readonly string TargetExe;
-            public MicAlertInfo MicAlert;
             public LiveState(int session, string targetExe)
             {
                 Session = session;
@@ -73,9 +56,6 @@ namespace Yappity
 
         LocalStt.StreamSession liveStream;
         LiveState live;
-        readonly HashSet<string> alertedMicPairs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        bool lastBalloonWasMic;
-        public MicAlertInfo LastMicAlert { get; private set; }
         readonly object micGate = new object();
         List<string> micNames;
         int micIndex;
@@ -118,12 +98,6 @@ namespace Yappity
             tray.Icon = idleIcon;
             tray.Visible = true;
             tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowWindow(false); };
-            tray.BalloonTipClicked += delegate
-            {
-                if (!lastBalloonWasMic) return;
-                lastBalloonWasMic = false;
-                ShowMicSettings();
-            };
             UpdateTrayText();
 
             winEventProc = OnForegroundEvent;
@@ -440,7 +414,8 @@ namespace Yappity
                     if (n.Length > 0 && seen.Add(n)) list.Add(n);
                 }
             }
-            list.Add(null); // System default fallback
+            // Only follow the Windows default when no mic is picked. A picked mic is never swapped for the default.
+            if (list.Count == 0) list.Add(null);
             return list;
         }
 
@@ -452,35 +427,6 @@ namespace Yappity
         static string ActualMicName(string listName)
         {
             return !string.IsNullOrEmpty(listName) ? listName : Recorder.DefaultDeviceName();
-        }
-
-        string RecordOpenedMic(string listName, LiveState ls)
-        {
-            string actual = ActualMicName(listName);
-            if (string.IsNullOrEmpty(actual)) return null;
-
-            string picked = (Settings.MicPriority != null && Settings.MicPriority.Count > 0)
-                ? (Settings.MicPriority[0] ?? "").Trim() : "";
-            string last = (Settings.LastMicName ?? "").Trim();
-            string def = Recorder.DefaultDeviceName();
-            MicAlertInfo alert = null;
-            if (picked.Length > 0 && !SameMic(actual, picked))
-                alert = new MicAlertInfo('a', actual, picked);
-            else if (picked.Length == 0 && last.Length > 0 && !SameMic(actual, last))
-                alert = new MicAlertInfo('b', actual, last);
-            else if (picked.Length > 0 && !string.IsNullOrEmpty(def) && !SameMic(actual, def) && !SameMic(actual, Settings.MicKeep))
-                alert = new MicAlertInfo('c', actual, def);
-
-            if (ls != null) ls.MicAlert = alert;
-            LastMicAlert = alert;
-
-            if (!string.Equals(Settings.LastMicName, actual, StringComparison.Ordinal))
-            {
-                Settings.LastMicName = actual;
-                Store.SaveSettings(Settings);
-            }
-            if (window != null) window.RefreshMicNotice();
-            return actual;
         }
 
         static bool SameMic(string x, string y)
@@ -496,22 +442,6 @@ namespace Yappity
             return n;
         }
 
-        internal void SetMicAlertForTest(MicAlertInfo alert) { LastMicAlert = alert; }
-
-        public void ClearMicNotice()
-        {
-            LastMicAlert = null;
-        }
-
-        // The user is fine with this mic even though it is not the Windows default.
-        public void KeepMic(string name)
-        {
-            Settings.MicKeep = (name ?? "").Trim();
-            ClearMicNotice();
-            Store.SaveSettings(Settings);
-            if (window != null) window.RefreshMicNotice();
-        }
-
         public void UseMic(string name)
         {
             string picked = (name ?? "").Trim();
@@ -525,24 +455,8 @@ namespace Yappity
                 Settings.MicPriority.RemoveAll(delegate(string m) { return string.Equals(m, picked, StringComparison.OrdinalIgnoreCase); });
                 Settings.MicPriority.Insert(0, picked);
             }
-            ClearMicNotice();
             Store.SaveSettings(Settings);
             if (window != null) window.RefreshMicUi();
-        }
-
-        void MaybeShowMicAlert(MicAlertInfo alert)
-        {
-            if (alert == null || IsRecordingOrSwitching()) return;
-            if (TestYapCompleted != null) return;
-            string pairKey = alert.Kind + "|" + alert.Other + "|" + alert.Actual;
-            if (!alertedMicPairs.Add(pairKey)) return;
-            string actual = PrettyMic(alert.Actual), other = PrettyMic(alert.Other);
-            string msg;
-            if (alert.Kind == 'a') msg = "Your mic " + other + " didn't answer, so this yap used " + actual + ".";
-            else if (alert.Kind == 'b') msg = "Windows switched your mic. This yap used " + actual + ".";
-            else msg = "This yap used " + actual + ", but your Windows default mic is " + other + ".";
-            lastBalloonWasMic = true;
-            tray.ShowBalloonTip(5000, "Yappity used a different mic", msg + " Click to pick your mic.", ToolTipIcon.None);
         }
 
         static bool TryResolveMicId(string name, List<MicDevice> connected, out uint id)
@@ -720,8 +634,7 @@ namespace Yappity
                 micWindowDone = micSpeechSeen;
                 micSwitching = false;
             }
-            var ls = (live != null && live.Session == mySession) ? live : null;
-            string actualMic = RecordOpenedMic(chosenCandidate, ls);
+            string actualMic = ActualMicName(chosenCandidate);
             overlay.ShowNote("Using " + (!string.IsNullOrEmpty(actualMic) ? PrettyMic(actualMic) : MicDisplayName(chosenCandidate)));
         }
 
@@ -837,7 +750,11 @@ namespace Yappity
             {
                 hook.Recording = false;
                 SetTray(busy > 0 ? workingIcon : idleIcon);
-                string err = lastOpenErr != null ? lastOpenErr.Message : "Could not open any microphone.";
+                string err;
+                if (lastOpenErr != null) err = lastOpenErr.Message;
+                else if (names != null && names.Count > 0 && names[0] != null)
+                    err = PrettyMic(names[0]) + " isn't connected. Plug it in or pick another mic in Settings.";
+                else err = "Could not open any microphone.";
                 overlay.ShowMessage(err, Bubble.Amber, 5000);
                 if (TestYapCompleted != null) TestYapCompleted(null, err);
                 return;
@@ -873,11 +790,11 @@ namespace Yappity
                 liveStream = null;
             }
             maxTimer.Start();
-            string actualMic = RecordOpenedMic(names[idx], ls);
-            if (ls.MicAlert != null)
-                overlay.ShowNote("Using " + PrettyMic(actualMic));
-            else if (idx > 0)
+            if (idx > 0)
+            {
+                string actualMic = ActualMicName(names[idx]);
                 overlay.ShowNote("Using " + (!string.IsNullOrEmpty(actualMic) ? PrettyMic(actualMic) : MicDisplayName(names[idx])));
+            }
             NotifyStateChanged();
         }
 
@@ -943,14 +860,13 @@ namespace Yappity
             liveStream = null;
             var ls = live;
             live = null;
-            MicAlertInfo micAlert = ls != null ? ls.MicAlert : null;
             string targetExe = ls != null ? ls.TargetExe : "";
             double seconds = totalPcm.Length / (double)Recorder.BytesPerSecond;
 
             if (seconds >= MinSeconds && Recorder.Peak(totalPcm) >= SilencePeak)
             {
                 if (Settings.Sounds) Sounds.PlayStop();
-                await Process(Recorder.ToWav(totalPcm), seconds, null, TestYapCompleted == null, st, targetExe, micAlert);
+                await Process(Recorder.ToWav(totalPcm), seconds, null, TestYapCompleted == null, st, targetExe);
                 return;
             }
 
@@ -960,7 +876,6 @@ namespace Yappity
             }
             SetTray(busy > 0 ? workingIcon : idleIcon);
             overlay.ShowMessage(failureMsg, bubbleColor, 4000);
-            MaybeShowMicAlert(micAlert);
             if (TestYapCompleted != null) TestYapCompleted(null, failureMsg);
             else if (TestYapState != null) TestYapState("cancelled");
             NotifyStateChanged();
@@ -984,9 +899,7 @@ namespace Yappity
 
             var st = liveStream;
             liveStream = null;
-            var ls = live;
             live = null;
-            MicAlertInfo micAlert = ls != null ? ls.MicAlert : null;
             if (st != null) { var ignored = st.FinishAsync(true); }
 
             if (switchWait != null && !switchWait.IsCompleted)
@@ -1000,7 +913,6 @@ namespace Yappity
                 micSwitching = false;
                 micNames = null;
             }
-            MaybeShowMicAlert(micAlert);
             NotifyStateChanged();
         }
 
@@ -1050,7 +962,6 @@ namespace Yappity
             liveStream = null;
             var ls = live;
             live = null;
-            MicAlertInfo micAlert = ls != null ? ls.MicAlert : null;
             string targetExe = ls != null ? ls.TargetExe : "";
             double seconds = pcm.Length / (double)Recorder.BytesPerSecond;
 
@@ -1059,7 +970,6 @@ namespace Yappity
                 if (st != null) await st.FinishAsync(true);
                 overlay.HideNow();
                 SetTray(busy > 0 ? workingIcon : idleIcon);
-                MaybeShowMicAlert(micAlert);
                 if (TestYapState != null) TestYapState("silence");
                 NotifyStateChanged();
                 return;
@@ -1069,20 +979,19 @@ namespace Yappity
                 if (st != null) await st.FinishAsync(true);
                 overlay.ShowMessage("Didn't hear anything. Is your mic on?", Bubble.Grey, 2200);
                 SetTray(busy > 0 ? workingIcon : idleIcon);
-                MaybeShowMicAlert(micAlert);
                 if (TestYapState != null) TestYapState("silence");
                 NotifyStateChanged();
                 return;
             }
 
-            await Process(Recorder.ToWav(pcm), seconds, null, TestYapCompleted == null, st, targetExe, micAlert);
+            await Process(Recorder.ToWav(pcm), seconds, null, TestYapCompleted == null, st, targetExe);
         }
 
         // Runs transcription (Groq or local Moonshine fallback) and cleanup.
         // `existing` is set when retrying an entry from History.
         // The recording is saved to disk first, so it survives even if Groq fails.
         async Task Process(byte[] wav, double seconds, HistoryEntry existing, bool pasteIntoActiveWindow,
-            LocalStt.StreamSession liveSession, string targetExe, MicAlertInfo micAlert)
+            LocalStt.StreamSession liveSession, string targetExe)
         {
             busy++;
             SetTray(workingIcon);
@@ -1316,7 +1225,6 @@ namespace Yappity
             {
                 busy--;
                 if (!recorder.IsRecording) SetTray(busy > 0 ? workingIcon : idleIcon);
-                if (existing == null) MaybeShowMicAlert(micAlert);
                 ScheduleTrim();
                 NotifyStateChanged();
             }
@@ -1516,7 +1424,7 @@ namespace Yappity
                     return;
                 }
                 overlay.ShowWorking("Writing it down");
-                await Process(wav, entry.Seconds, entry, false, null, "", null);
+                await Process(wav, entry.Seconds, entry, false, null, "");
             }
             finally { retrying.Remove(entry.Id); }
         }

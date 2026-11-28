@@ -349,14 +349,6 @@ namespace Yappity
                 await System.Threading.Tasks.Task.Delay(450);
                 Snap(w, Path.Combine(outDir, "settings-cloud.png"));
 
-                app.SetMicAlertForTest(new App.MicAlertInfo('c', "Microphone (High Definition Aud", "Microphone (2- USB Audio)"));
-                w.RefreshMicNotice();
-                w.ShowMicSection();
-                await System.Threading.Tasks.Task.Delay(350);
-                Snap(w, Path.Combine(outDir, "settings-mic-alert.png"));
-                app.ClearMicNotice();
-                w.RefreshMicNotice();
-
                 w.SettingsView.SelectEngine("offline");
                 await System.Threading.Tasks.Task.Delay(250);
                 Snap(w, Path.Combine(outDir, "settings-offline.png"));

@@ -296,11 +296,6 @@ namespace Yappity
             settings.RefreshMicUi();
         }
 
-        public void RefreshMicNotice()
-        {
-            settings.RefreshMicNotice();
-        }
-
         void Switch(bool showSettings)
         {
             FrameworkElement show = showSettings ? (FrameworkElement)settings : history;
@@ -769,10 +764,6 @@ namespace Yappity
 
         readonly TextBlock micHeading;
         readonly Group gMicBasic = new Group();
-        readonly StackPanel micNoticePanel = new StackPanel { Visibility = Visibility.Collapsed };
-        readonly TextBlock micNoticeText = K.Wrap("", 12.5, K.Text);
-        readonly PillButton useActualMic = new PillButton("Use", true);
-        readonly PillButton dismissMicNotice = new PillButton("Dismiss", false);
         readonly Picker basicMic = new Picker();
         readonly StackPanel micList = new StackPanel();
         readonly Picker addMic = new Picker();
@@ -897,46 +888,10 @@ namespace Yappity
             styleLangGroup.Add(Group.Row("Language", languageHint, language));
             page.Children.Add(styleLangGroup);
 
-            // 4. Microphone (single simple picker + optional mismatch notice)
+            // 4. Microphone
             micHeading = Heading("Microphone");
             page.Children.Add(micHeading);
-            var noticeBox = new Border
-            {
-                Background = K.B(K.Alpha(K.Warn, K.Dark ? (byte)24 : (byte)16)),
-                CornerRadius = new CornerRadius(13, 13, 0, 0),
-                Padding = new Thickness(16, 12, 14, 12),
-            };
-            var noticeStack = new StackPanel();
-            var noticeTop = new Grid();
-            noticeTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            noticeTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var noticeDot = new Ellipse
-            {
-                Width = 8,
-                Height = 8,
-                Fill = K.B(K.Warn),
-                VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 5, 10, 0),
-            };
-            noticeTop.Children.Add(noticeDot);
-            Grid.SetColumn(micNoticeText, 1);
-            noticeTop.Children.Add(micNoticeText);
-            noticeStack.Children.Add(noticeTop);
-
-            useActualMic.Padding = new Thickness(12, 5, 12, 6);
-            dismissMicNotice.Padding = new Thickness(12, 5, 12, 6);
-            dismissMicNotice.Margin = new Thickness(8, 0, 0, 0);
-            var noticeBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 9, 0, 0) };
-            noticeBtns.Children.Add(useActualMic);
-            noticeBtns.Children.Add(dismissMicNotice);
-            noticeStack.Children.Add(noticeBtns);
-            noticeBox.Child = noticeStack;
-
-            micNoticePanel.Children.Add(noticeBox);
-            micNoticePanel.Children.Add(new Rectangle { Height = 1, Fill = K.B(K.Line) });
-
             var micBasicBlock = new StackPanel();
-            micBasicBlock.Children.Add(micNoticePanel);
             micBasicBlock.Children.Add(Group.Row("Microphone", K.Wrap("Choose which mic Yappity listens to.", 12.5, K.Muted), basicMic));
             gMicBasic.Add(micBasicBlock);
             page.Children.Add(gMicBasic);
@@ -1044,19 +999,6 @@ namespace Yappity
             sounds.Changed += delegate { Changed(); };
             basicMic.Opening += RefreshBasicMicChoices;
             basicMic.Changed += delegate { app.UseMic(basicMic.Value); };
-            useActualMic.Click += delegate
-            {
-                var al = app.LastMicAlert;
-                if (al == null) { RefreshMicNotice(); return; }
-                app.UseMic(al.Kind == 'a' ? al.Actual : al.Other);
-            };
-            dismissMicNotice.Click += delegate
-            {
-                var al = app.LastMicAlert;
-                if (al != null && al.Kind == 'c') app.KeepMic(al.Actual);
-                else app.ClearMicNotice();
-                RefreshMicNotice();
-            };
             addMic.Opening += RefreshAddMicChoices;
             addMic.Changed += delegate
             {
@@ -1277,7 +1219,7 @@ namespace Yappity
             advancedPanel.Children.Add(Heading("Backup microphones"));
             var gMicAdv = new Group();
             var micBlock = new StackPanel { Margin = new Thickness(16, 12, 14, 14) };
-            var micHint = K.Wrap("Uses your top connected mic first, and falls back down the list (then System default) if one is unplugged or silent.", 12.5, K.Muted);
+            var micHint = K.Wrap("Uses your top connected mic first, and moves down this list if one is unplugged or silent. It never switches to the Windows default on its own.", 12.5, K.Muted);
             micHint.Margin = new Thickness(0, 0, 0, 10);
             micBlock.Children.Add(micHint);
             micBlock.Children.Add(micList);
@@ -1492,37 +1434,6 @@ namespace Yappity
             RefreshBasicMicChoices();
             RebuildMicList();
             RefreshAddMicChoices();
-            RefreshMicNotice();
-        }
-
-        public void RefreshMicNotice()
-        {
-            var al = app.LastMicAlert;
-            if (al == null)
-            {
-                micNoticePanel.Visibility = Visibility.Collapsed;
-                return;
-            }
-            string actual = App.PrettyMic(al.Actual), other = App.PrettyMic(al.Other);
-            if (al.Kind == 'a')
-            {
-                micNoticeText.Text = "Your last yap used " + actual + " because " + other + " didn't answer.";
-                useActualMic.Text = "Use " + actual;
-                dismissMicNotice.Text = "Dismiss";
-            }
-            else if (al.Kind == 'b')
-            {
-                micNoticeText.Text = "Windows switched your mic. Your last yap used " + actual + ", last time it was " + other + ".";
-                useActualMic.Text = "Go back to " + other;
-                dismissMicNotice.Text = "Dismiss";
-            }
-            else
-            {
-                micNoticeText.Text = "Yappity is listening to " + actual + ", but your Windows default mic is " + other + ".";
-                useActualMic.Text = "Use " + other;
-                dismissMicNotice.Text = "Keep this one";
-            }
-            micNoticePanel.Visibility = Visibility.Visible;
         }
 
         public void ScrollToMic()
@@ -1532,7 +1443,7 @@ namespace Yappity
                 UpdateLayout();
                 var content = Viewer.Content as UIElement;
                 if (content == null) { micHeading.BringIntoView(); return; }
-                // Put the Microphone heading near the top so the notice and picker are both in view.
+                // Put the Microphone heading near the top so the whole mic list is in view.
                 double y = micHeading.TransformToAncestor(content).Transform(new Point(0, 0)).Y;
                 Viewer.ScrollToVerticalOffset(Math.Max(0, y - 12));
             });
@@ -2377,9 +2288,12 @@ namespace Yappity
                 row.Children.Add(btns);
                 micList.Children.Add(row);
             }
-            var fallback = K.T((list.Count + 1) + ". System default (last fallback)", 13, K.Muted, FontWeights.Normal);
-            fallback.Margin = new Thickness(0, 2, 0, 0);
-            micList.Children.Add(fallback);
+            if (list.Count == 0)
+            {
+                var fallback = K.T("1. System default (follows Windows)", 13, K.Muted, FontWeights.Normal);
+                fallback.Margin = new Thickness(0, 2, 0, 0);
+                micList.Children.Add(fallback);
+            }
         }
 
         void MoveMic(int index, int delta)
