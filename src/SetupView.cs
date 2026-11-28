@@ -99,8 +99,15 @@ namespace Yappity
             step2 = BuildStep2();
             stepHost.Children.Add(step1);
             stepHost.Children.Add(step2);
-            Grid.SetRow(stepHost, 1);
-            Children.Add(stepHost);
+            var scroll = new ScrollViewer
+            {
+                Content = stepHost,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                FocusVisualStyle = null,
+            };
+            Grid.SetRow(scroll, 1);
+            Children.Add(scroll);
 
             // Bottom bar
             var bar = new Grid { Margin = new Thickness(0, 16, 0, 0) };

@@ -255,8 +255,8 @@ namespace Yappity
             tabs.Visibility = Visibility.Collapsed;
             history.Visibility = Visibility.Collapsed;
             settings.Visibility = Visibility.Collapsed;
-            MinHeight = 460;
-            Height = 520;
+            MinHeight = 480;
+            Height = 560;
             setupView = new SetupView(app, delegate(bool openSettings)
             {
                 CloseSetup();
