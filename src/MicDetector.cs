@@ -107,7 +107,7 @@ namespace Yappity
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(K.T("Microphone", 14, K.Text, FontWeights.Medium));
+            left.Children.Add(K.T("Which mic hears you?", 14, K.Text, FontWeights.Medium));
             var desc = K.Wrap("Talk, and the mic that hears you lights up. Click one to use it.", 12.5, K.Muted);
             desc.Margin = new Thickness(0, 3, 0, 0);
             left.Children.Add(desc);

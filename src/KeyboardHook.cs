@@ -382,7 +382,9 @@ namespace Yappity
             {
                 held = false;
                 tapPending = false;
-                if (holdMode) Raise(Released);
+                // A missed key-up (UAC, lock screen) would leave a hold-mode yap stuck. Only trust this for
+                // modifier keys: a swallowed non-modifier key-down may not show up in GetAsyncKeyState.
+                if (holdMode && IsModifier(targetVk)) Raise(Released);
             }
 
             if (up && vk == VK_ESCAPE && swallowEscUp)
