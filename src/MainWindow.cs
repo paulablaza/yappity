@@ -60,7 +60,7 @@ namespace Yappity
 
         public static readonly Choice[] Styles =
         {
-            new Choice("raw", "Raw", "Exactly what Whisper heard, um's and all, with nothing changed. It's also the fastest, since there's no cleanup step, and it doesn't use any of your cleanup limit."),
+            new Choice("raw", "Raw", "Exactly what was heard, um's and all, with nothing changed. It's also the fastest, since there's no cleanup step."),
             new Choice("clean", "Clean up", "Takes out the um, uh and false starts and fixes punctuation. The text comes out as one block, the way you said it."),
             new Choice("format", "Clean up and format", "Same cleanup, then lays it out for reading: when you list things, each one goes on its own line with a dash, and long yaps get split into short paragraphs. Still only your words. Works best with Paste it, since typing can't do line breaks."),
             new Choice("organize", "Organize", "Turns a long ramble into a clear message you can send as is. Every point becomes a full sentence on its own dash line, grouped by topic, and the repeats and \"never mind\" bits get dropped. This one rewords a little, so your exact words are always kept in History."),
@@ -149,11 +149,11 @@ namespace Yappity
             Closed += delegate { settings.StopCapture(); settings.FlushSave(); settings.CancelLocalDownload(); settings.DetachEvents(); history.StopAudio(); CloseSetup(); };
         }
 
-        // One click switches between light and dark. The icon shows what you'll get.
+        // Opens a compact light / dark / match-Windows menu.
         FrameworkElement ThemeButton()
         {
             var bg = K.B(Colors.Transparent);
-            var b = new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(18), Background = bg, Margin = new Thickness(0, 0, 10, 0), Cursor = Cursors.Hand, ToolTip = K.Dark ? "Switch to light mode" : "Switch to dark mode" };
+            var b = new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(18), Background = bg, Margin = new Thickness(0, 0, 10, 0), Cursor = Cursors.Hand, ToolTip = "Theme" };
             K.Hover(b, bg, Colors.Transparent, K.Dark ? K.Hex(0x25252C) : K.Hex(0xE6E6EB));
             var icon = new System.Windows.Shapes.Path { Width = 17, Height = 17, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             if (K.Dark)
@@ -179,14 +179,56 @@ namespace Yappity
                 icon.Fill = K.B(K.Text);
             }
             b.Child = icon;
-            var spin = new RotateTransform();
-            icon.RenderTransform = spin;
-            icon.RenderTransformOrigin = new Point(0.5, 0.5);
+            var themePopup = new System.Windows.Controls.Primitives.Popup
+            {
+                PlacementTarget = b,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+                StaysOpen = false,
+                AllowsTransparency = true,
+                PopupAnimation = System.Windows.Controls.Primitives.PopupAnimation.Fade,
+            };
             b.MouseLeftButtonUp += delegate
             {
-                app.Settings.Theme = K.Dark ? "light" : "dark";
-                Store.SaveSettings(app.Settings);
-                app.ApplyTheme(Content is FrameworkElement && settings.Visibility == Visibility.Visible);
+                var list = new StackPanel();
+                string current = string.IsNullOrEmpty(app.Settings.Theme) ? "system" : app.Settings.Theme;
+                foreach (var c in Options.Themes)
+                {
+                    var choice = c;
+                    var itemBg = new SolidColorBrush(Colors.Transparent);
+                    var item = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 7, 14, 7), Background = itemBg, Cursor = Cursors.Hand };
+                    var row = new StackPanel { Orientation = Orientation.Horizontal };
+                    var check = K.Check(K.Accent, 11);
+                    check.Margin = new Thickness(0, 0, 10, 0);
+                    check.Opacity = string.Equals(choice.Id, current, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                    row.Children.Add(check);
+                    row.Children.Add(K.T(choice.Name, 13, K.Text, FontWeights.Normal));
+                    item.Child = row;
+                    K.Hover(item, itemBg, Colors.Transparent, K.Surface2);
+                    item.MouseLeftButtonUp += delegate
+                    {
+                        themePopup.IsOpen = false;
+                        app.Settings.Theme = choice.Id;
+                        Store.SaveSettings(app.Settings);
+                        app.ApplyTheme(Content is FrameworkElement && settings.Visibility == Visibility.Visible);
+                    };
+                    list.Children.Add(item);
+                }
+                var card = new Border
+                {
+                    Background = K.B(K.Surface),
+                    BorderBrush = K.B(K.Line),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(5),
+                    Margin = new Thickness(10, 6, 10, 16),
+                    Effect = K.Shadow(18, K.Dark ? 0.5 : 0.16),
+                    Child = list,
+                    MinWidth = 154,
+                };
+                themePopup.Child = card;
+                themePopup.HorizontalOffset = -10;
+                themePopup.IsOpen = true;
+                K.Rise(card, 0);
             };
             return b;
         }
@@ -521,7 +563,7 @@ namespace Yappity
                 }
                 if (!e.Failed && e.Raw != e.Text)
                 {
-                    var orig = K.Wrap("What Whisper heard: " + e.Raw, 12.5, K.Muted);
+                    var orig = K.Wrap("What it heard: " + e.Raw, 12.5, K.Muted);
                     orig.Margin = new Thickness(0, 10, 0, 0);
                     stack.Children.Insert(2, orig);
                 }
@@ -680,35 +722,33 @@ namespace Yappity
         readonly PillButton show = new PillButton("Show", false);
         readonly PillButton test = new PillButton("Test", false);
         readonly TextBlock keyStatus = K.Wrap("", 12.5, K.Muted);
+
+        // Unified 3-option Speech engine selector + shared inline panels
+        readonly EngineOption optCloud = new EngineOption("cloud", "Cloud, free with Groq key", "Fast, supports English, Tagalog, and 10+ languages, and removes filler words.");
+        readonly EngineOption optOffline = new EngineOption("offline", "Offline with Parakeet", "Runs on this PC with no internet and no account. English only, raw words without cleanup.");
+        readonly EngineOption optHybrid = new EngineOption("hybrid", "Cloud with offline backup", "Uses free Groq normally, and switches to Parakeet offline if Wi-Fi drops or Groq hits a limit.");
+        readonly StackPanel groqControls = new StackPanel();
+        readonly StackPanel parakeetControls = new StackPanel();
+        readonly Rectangle parakeetDivider = new Rectangle { Height = 1, Fill = K.B(K.Line), Margin = new Thickness(0, 12, 0, 10), Visibility = Visibility.Collapsed };
+        readonly TextBlock parakeetHeader = K.T("Offline backup", 12.5, K.Muted, FontWeights.SemiBold);
+        readonly ModelRow parakeetRow = new ModelRow(ParakeetStt.ModelId, "Parakeet offline engine", false);
+        string engineMode = "cloud";
+
         readonly Border shortcutButton = new Border { Cursor = Cursors.Hand, Padding = new Thickness(2), CornerRadius = new CornerRadius(9) };
         readonly KeyCaps caps = new KeyCaps();
+        readonly PillButton changeShortcut = new PillButton("Change", false);
         readonly Picker presets = new Picker();
         readonly TextBlock shortcutHint = K.Wrap("", 12.5, K.Muted);
-        readonly Picker mode = new Picker(), output = new Picker(), bubble = new Picker(), speech = new Picker(), cleanup = new Picker(), language = new Picker(), theme = new Picker(), keep = new Picker(), style = new Picker();
-        readonly PillButton resetSpot = new PillButton("Reset spot", false);
+
+        readonly TextBlock styleLangHeading;
+        readonly Group styleLangGroup = new Group();
+        readonly Picker style = new Picker(), language = new Picker();
+        readonly TextBlock styleHint = K.Wrap("", 12.5, K.Muted), languageHint = K.Wrap("", 12.5, K.Muted);
+
+        readonly Picker basicMic = new Picker();
         readonly StackPanel micList = new StackPanel();
         readonly Picker addMic = new Picker();
-        readonly Toggle liveWords = new Toggle();
-        readonly Toggle localOnly = new Toggle();
-        readonly Toggle autoFallback = new Toggle();
-        readonly Border noModelAlert = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 11, 14, 11), Margin = new Thickness(0, 0, 0, 10), Visibility = Visibility.Collapsed };
-        readonly PillButton installTinyAlert = new PillButton("Install Tiny", true);
-        readonly ModelRow parakeetRow = new ModelRow(ParakeetStt.ModelId, "Parakeet 110M (offline, English)", false);
-        readonly ModelRow tinyRow = new ModelRow("tiny", "Tiny", true);
-        readonly ModelRow smallRow = new ModelRow("small", "Small", false);
-        readonly TextBlock localStatus = K.Wrap("", 12.5, K.Muted);
-        readonly StackPanel cleanupRow = new StackPanel();
-        readonly Picker appPicker = new Picker(), appStylePicker = new Picker();
-        readonly PillButton addAppStyle = new PillButton("Add", true);
-        readonly StackPanel appStyleRows = new StackPanel();
-        readonly TextBlock emptyAppStyles = K.Wrap("No app rules yet.", 12.5, K.Muted);
-        readonly TextBlock styleHint = K.Wrap("", 12.5, K.Muted);
-        readonly TextBlock keepHint = K.Wrap("", 12.5, K.Muted);
-        readonly TextBlock modeHint = K.Wrap("", 12.5, K.Muted), outputHint = K.Wrap("", 12.5, K.Muted), bubbleHint = K.Wrap("", 12.5, K.Muted);
-        readonly TextBlock speechHint = K.Wrap("", 12.5, K.Muted), cleanupHint = K.Wrap("", 12.5, K.Muted), languageHint = K.Wrap("", 12.5, K.Muted), themeHint = K.Wrap("", 12.5, K.Muted);
-        readonly TextBlock usage = K.Wrap("", 12.5, K.Muted);
-        readonly TextBlock aboutLinks = new TextBlock { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Margin = new Thickness(6, 8, 6, 0), FontFamily = K.Font, FontSize = 12, Foreground = K.B(K.Muted) };
-        FrameworkElement welcomeCard;
+
         readonly Field wordInput = new Field("Add a word or phrase", false, false);
         readonly PillButton addWord = new PillButton("Add", true);
         readonly WrapPanel wordChips = new WrapPanel();
@@ -720,8 +760,37 @@ namespace Yappity
         readonly TextBlock fixesSummary = K.Wrap("", 12.5, K.Muted);
         readonly StackPanel fixesPanel = new StackPanel { Visibility = Visibility.Collapsed };
         readonly TextBlock wordsStatus = K.Wrap("", 12.5, K.Muted);
+
         readonly Toggle startup = new Toggle();
         readonly Toggle sounds = new Toggle();
+
+        // Advanced (collapsed by default)
+        readonly TextBlock advArrow = K.T("\u25B8", 13, K.Muted, FontWeights.Bold);
+        readonly StackPanel advancedPanel = new StackPanel { Visibility = Visibility.Collapsed };
+        readonly StackPanel cloudAdvSection = new StackPanel();
+        readonly Picker mode = new Picker(), output = new Picker(), bubble = new Picker(), speech = new Picker(), cleanup = new Picker(), keep = new Picker();
+        readonly PillButton resetSpot = new PillButton("Reset spot", false);
+        readonly StackPanel cleanupRow = new StackPanel();
+        readonly Picker appPicker = new Picker(), appStylePicker = new Picker();
+        readonly PillButton addAppStyle = new PillButton("Add", true);
+        readonly StackPanel appStyleRows = new StackPanel();
+        readonly TextBlock emptyAppStyles = K.Wrap("No app rules yet.", 12.5, K.Muted);
+        readonly TextBlock usage = K.Wrap("", 12.5, K.Muted);
+
+        readonly Toggle liveWords = new Toggle();
+        readonly StackPanel liveModelsPanel = new StackPanel { Visibility = Visibility.Collapsed };
+        readonly ModelRow tinyRow = new ModelRow("tiny", "Fast (~62 MB)", true);
+        readonly ModelRow smallRow = new ModelRow("small", "Accurate (~136 MB)", false);
+        readonly TextBlock localStatus = K.Wrap("", 12.5, K.Muted);
+
+        readonly TextBlock keepHint = K.Wrap("", 12.5, K.Muted);
+        readonly TextBlock modeHint = K.Wrap("", 12.5, K.Muted), outputHint = K.Wrap("", 12.5, K.Muted), bubbleHint = K.Wrap("", 12.5, K.Muted);
+        readonly TextBlock speechHint = K.Wrap("", 12.5, K.Muted), cleanupHint = K.Wrap("", 12.5, K.Muted);
+
+        readonly TextBlock aboutText = K.Wrap("", 12, K.Muted);
+        readonly TextBlock aboutLinks = new TextBlock { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Margin = new Thickness(6, 8, 6, 0), FontFamily = K.Font, FontSize = 12, Foreground = K.B(K.Muted) };
+        FrameworkElement welcomeCard;
+
         readonly DispatcherTimer saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         CancellationTokenSource localCts;
         string downloadingId;
@@ -740,66 +809,43 @@ namespace Yappity
             mode.SetChoices(Options.Modes);
             output.SetChoices(Options.Outputs);
             bubble.SetChoices(Options.Bubbles);
-            speech.SetChoices(Groq.SpeechModels);
+            speech.SetChoices(Groq.CloudSpeechModels);
             cleanup.SetChoices(Groq.CleanupModels);
             language.SetChoices(Groq.Languages);
-            theme.SetChoices(Options.Themes);
             keep.SetChoices(Options.KeepAudio);
             style.SetChoices(Options.Styles);
             appStylePicker.SetChoices(Options.Styles);
             appStylePicker.Value = "clean";
 
-            // Welcome banner when there's no key yet.
+            // Welcome banner when neither cloud key nor offline engine is configured yet.
             welcomeCard = Welcome();
             page.Children.Add(welcomeCard);
 
-            // Groq key
-            page.Children.Add(Heading("Groq API key"));
-            var keyGroup = new Group();
-            var keyRow = new Grid { Margin = new Thickness(14, 12, 14, 12) };
-            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            keyRow.Children.Add(key);
-            show.Margin = new Thickness(8, 0, 0, 0);
-            test.Margin = new Thickness(8, 0, 0, 0);
-            Grid.SetColumn(show, 1);
-            Grid.SetColumn(test, 2);
-            keyRow.Children.Add(show);
-            keyRow.Children.Add(test);
-            keyGroup.Add(keyRow);
-            page.Children.Add(keyGroup);
-            var link = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6, 8, 6, 0), FontFamily = K.Font, FontSize = 12.5, Foreground = K.B(K.Muted) };
-            link.Inlines.Add(new System.Windows.Documents.Run("Don't have one yet? You can grab a free key at "));
-            var hl = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("console.groq.com/keys")) { Foreground = K.B(K.Accent), TextDecorations = null, Cursor = Cursors.Hand };
-            hl.Click += delegate { Open("https://console.groq.com/keys"); };
-            link.Inlines.Add(hl);
-            link.Inlines.Add(new System.Windows.Documents.Run(" in about a minute."));
-            page.Children.Add(link);
-            keyStatus.Margin = new Thickness(6, 4, 6, 0);
-            page.Children.Add(keyStatus);
-            show.Click += delegate { key.Reveal = !key.Reveal; show.Text = key.Reveal ? "Hide" : "Show"; };
-            test.Click += async delegate
-            {
-                test.IsEnabled = false;
-                Status("Checking your key with Groq", K.Muted);
-                try
-                {
-                    await Groq.CheckKey(key.Text.Trim());
-                    Status("Your key works, so you're good to go.", K.Success);
-                }
-                catch (GroqException ex) { Status(ex.Message, K.Danger); }
-                catch (Exception ex) { Status("Couldn't check your key: " + ex.Message, K.Danger); }
-                finally { test.IsEnabled = true; }
-            };
+            // ---- BASICS ----
 
-            // Shortcut
+            // 1. Speech engine (3 plain options)
+            page.Children.Add(Heading("Speech engine"));
+            BuildGroqControls();
+            BuildParakeetControls();
+            var gEngine = new Group();
+            gEngine.Add(optCloud.Root);
+            gEngine.Add(optOffline.Root);
+            gEngine.Add(optHybrid.Root);
+            page.Children.Add(gEngine);
+
+            optCloud.Clicked += delegate { SelectEngine("cloud"); };
+            optOffline.Clicked += delegate { SelectEngine("offline"); };
+            optHybrid.Clicked += delegate { SelectEngine("hybrid"); };
+
+            // 2. Shortcut
             page.Children.Add(Heading("Shortcut"));
-            var g1 = new Group();
+            var gShortcut = new Group();
             shortcutButton.Child = caps;
             shortcutButton.MouseLeftButtonUp += delegate { if (capturing) StopCapture(); else StartCapture(); };
+            changeShortcut.Margin = new Thickness(8, 0, 0, 0);
+            changeShortcut.Click += delegate { if (capturing) StopCapture(); else StartCapture(); };
             presets.SetChoices(Options.Shortcuts);
-            presets.Margin = new Thickness(10, 0, 0, 0);
+            presets.Margin = new Thickness(8, 0, 0, 0);
             presets.Changed += delegate
             {
                 if (presets.Value == "custom") { StartCapture(); return; }
@@ -810,55 +856,291 @@ namespace Yappity
                 ShowShortcut(null);
                 Changed();
             };
-            var shortcutRight = new StackPanel { Orientation = Orientation.Horizontal };
+            var shortcutRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             shortcutRight.Children.Add(shortcutButton);
+            shortcutRight.Children.Add(changeShortcut);
             shortcutRight.Children.Add(presets);
-            g1.Add(Group.Row("Shortcut", shortcutHint, shortcutRight));
-            g1.Add(Group.Row("Mode", modeHint, mode));
-            g1.Add(Group.Row("When you're done", outputHint, output));
-            var bubbleRight = new StackPanel { Orientation = Orientation.Horizontal };
-            resetSpot.Margin = new Thickness(8, 0, 0, 0);
-            bubbleRight.Children.Add(bubble);
-            bubbleRight.Children.Add(resetSpot);
-            g1.Add(Group.Row("Bubble", bubbleHint, bubbleRight));
-            page.Children.Add(g1);
+            gShortcut.Add(Group.Row("Shortcut", shortcutHint, shortcutRight));
+            page.Children.Add(gShortcut);
 
-            // Microphone priority
+            // 3. Writing style & Language (hidden in Offline mode)
+            styleLangHeading = Heading("Writing style & Language");
+            page.Children.Add(styleLangHeading);
+            styleLangGroup.Add(Group.Row("Writing style", styleHint, style));
+            styleLangGroup.Add(Group.Row("Language", languageHint, language));
+            page.Children.Add(styleLangGroup);
+
+            // 4. Microphone (single simple picker)
             page.Children.Add(Heading("Microphone"));
-            var gMic = new Group();
-            var micBlock = new StackPanel { Margin = new Thickness(16, 12, 14, 14) };
-            var micHint = K.Wrap("Uses your top connected mic first, and falls back down the list (then System default) if one is unplugged or silent.", 12.5, K.Muted);
-            micHint.Margin = new Thickness(0, 0, 0, 10);
-            micBlock.Children.Add(micHint);
-            micBlock.Children.Add(micList);
-            var micAddRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
-            micAddRow.Children.Add(addMic);
-            micBlock.Children.Add(micAddRow);
-            gMic.Add(micBlock);
-            page.Children.Add(gMic);
+            var gMicBasic = new Group();
+            gMicBasic.Add(Group.Row("Microphone", K.Wrap("Choose which mic Yappity listens to.", 12.5, K.Muted), basicMic));
+            page.Children.Add(gMicBasic);
 
-            // Models
-            page.Children.Add(Heading("Models"));
-            var g2 = new Group();
-            g2.Add(Group.Row("Speech to text", speechHint, speech));
-            g2.Add(parakeetRow.Root);
-            g2.Add(Group.Row("Auto-fallback", K.Wrap("If Groq fails, automatically use Parakeet locally with a small note. If Parakeet fails, fall back to Groq.", 12.5, K.Muted), autoFallback));
-            g2.Add(Group.Row("Language", languageHint, language));
-            var styleBlock = new StackPanel();
-            styleBlock.Children.Add(Group.Row("Style", styleHint, style));
+            // 5. Dictionary
+            page.Children.Add(Heading("Dictionary"));
+            var gDict = new Group();
+            var dictBlock = new StackPanel { Margin = new Thickness(16, 12, 14, 14) };
+            var dictHint = K.Wrap("Names, brands, or words Yappity often misspells.", 12.5, K.Muted);
+            dictHint.Margin = new Thickness(0, 0, 0, 10);
+            dictBlock.Children.Add(dictHint);
+
+            var addRow = new Grid();
+            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            addWord.Margin = new Thickness(8, 0, 0, 0);
+            Grid.SetColumn(addWord, 1);
+            addRow.Children.Add(wordInput);
+            addRow.Children.Add(addWord);
+            dictBlock.Children.Add(addRow);
+
+            wordChips.Margin = new Thickness(0, 10, 0, 0);
+            emptyWords.Margin = new Thickness(2, 10, 0, 2);
+            dictBlock.Children.Add(wordChips);
+            dictBlock.Children.Add(emptyWords);
+            gDict.Add(dictBlock);
+
+            // Word fixes & import/export tucked into a clean expandable row
+            var fixesHeader = Group.Row("Word fixes & import", fixesSummary, toggleFixes);
+            fixes.Box.AcceptsReturn = true;
+            fixesPanel.Margin = new Thickness(16, 0, 14, 14);
+            var fixesHint = K.Wrap("One per line, like \"yapity -> Yappity\". When Yappity hears the left side, it types the right side.", 12.5, K.Muted);
+            fixesHint.Margin = new Thickness(0, 0, 0, 8);
+            fixesPanel.Children.Add(fixesHint);
+            fixesPanel.Children.Add(fixes);
+            var wordButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+            exportWords.Margin = new Thickness(8, 0, 0, 0);
+            wordButtons.Children.Add(importWords);
+            wordButtons.Children.Add(exportWords);
+            fixesPanel.Children.Add(wordButtons);
+            var fixesWrap = new StackPanel();
+            fixesWrap.Children.Add(fixesHeader);
+            fixesWrap.Children.Add(fixesPanel);
+            gDict.Add(fixesWrap);
+            page.Children.Add(gDict);
+            wordsStatus.Margin = new Thickness(6, 6, 6, 0);
+            wordsStatus.Visibility = Visibility.Collapsed;
+            page.Children.Add(wordsStatus);
+
+            addWord.Click += AddWordFromInput;
+            wordInput.Box.KeyDown += delegate(object s, KeyEventArgs ev)
+            {
+                if (ev.Key == Key.Enter) { ev.Handled = true; AddWordFromInput(); }
+            };
+            toggleFixes.Click += delegate
+            {
+                bool showFixes = fixesPanel.Visibility != Visibility.Visible;
+                fixesPanel.Visibility = showFixes ? Visibility.Visible : Visibility.Collapsed;
+                toggleFixes.Text = showFixes ? "Hide" : "Show";
+            };
+            exportWords.Click += ExportWords;
+            importWords.Click += ImportWords;
+
+            // 6. App basics
+            page.Children.Add(Heading("App"));
+            var gAppBasic = new Group();
+            gAppBasic.Add(StartupRow());
+            gAppBasic.Add(Group.Row("Sounds", K.Wrap("Play a soft chime when recording starts and stops.", 12.5, K.Muted), sounds));
+            page.Children.Add(gAppBasic);
+
+            // ---- ADVANCED (collapsed by default) ----
+            var advToggle = BuildAdvancedToggle();
+            page.Children.Add(advToggle);
+            BuildAdvancedPanel();
+            page.Children.Add(advancedPanel);
+
+            // About footer
+            aboutText.Margin = new Thickness(6, 18, 6, 0);
+            aboutText.TextAlignment = TextAlignment.Center;
+            page.Children.Add(aboutText);
+            page.Children.Add(aboutLinks);
+
+            Load();
+
+            appPicker.Opening += RefreshAppPicker;
+            addAppStyle.Click += AddAppStyle;
+
+            saveTimer.Tick += delegate { saveTimer.Stop(); Save(); };
+            key.TextChanged += delegate { Changed(); };
+            fixes.TextChanged += delegate { Changed(); };
+            foreach (var p in new[] { mode, output, speech, cleanup, language, keep, style })
+                p.Changed += delegate { Hints(); RefreshOfflineVisibility(); Usage(); Changed(); };
+            bubble.Changed += delegate
+            {
+                app.ResetBubbleSpots();
+                Hints();
+                RefreshSpotButton();
+                Changed();
+            };
+            resetSpot.Click += delegate
+            {
+                app.ResetBubbleSpots();
+                RefreshSpotButton();
+            };
+            sounds.Changed += delegate { Changed(); };
+            basicMic.Opening += RefreshBasicMicChoices;
+            basicMic.Changed += delegate
+            {
+                string picked = basicMic.Value ?? "";
+                if (picked.Length == 0)
+                {
+                    app.Settings.MicPriority.Clear();
+                }
+                else
+                {
+                    app.Settings.MicPriority.RemoveAll(delegate(string m) { return string.Equals(m, picked, StringComparison.OrdinalIgnoreCase); });
+                    app.Settings.MicPriority.Insert(0, picked);
+                }
+                Store.SaveSettings(app.Settings);
+                RebuildMicList();
+                RefreshAddMicChoices();
+            };
+            addMic.Opening += RefreshAddMicChoices;
+            addMic.Changed += delegate
+            {
+                string picked = addMic.Value;
+                if (!string.IsNullOrEmpty(picked) && !app.Settings.MicPriority.Contains(picked))
+                {
+                    app.Settings.MicPriority.Add(picked);
+                    Store.SaveSettings(app.Settings);
+                    RebuildMicList();
+                    RefreshBasicMicChoices();
+                }
+                RefreshAddMicChoices();
+            };
+            WireParakeetRow();
+            WireModelRow(tinyRow);
+            WireModelRow(smallRow);
+            app.StateChanged += OnAppStateChanged;
+            liveWords.Changed += delegate
+            {
+                if (liveWords.IsOn && string.IsNullOrEmpty(app.Settings.LocalModel))
+                {
+                    if (LocalStt.IsDownloaded("tiny")) app.Settings.LocalModel = "tiny";
+                    else if (LocalStt.IsDownloaded("small")) app.Settings.LocalModel = "small";
+                    else if (localCts == null) StartLocalDownload("tiny");
+                }
+                RefreshLocalUi();
+                Changed();
+            };
+            startup.Changed += delegate
+            {
+                try { Store.StartsWithWindows = startup.IsOn; }
+                catch (Exception e) { Store.Log("Startup setting failed: " + e.Message); }
+            };
+        }
+
+        void BuildGroqControls()
+        {
+            groqControls.Margin = new Thickness(0, 10, 0, 0);
+            var keyRow = new Grid();
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            keyRow.Children.Add(key);
+            show.Margin = new Thickness(8, 0, 0, 0);
+            test.Margin = new Thickness(8, 0, 0, 0);
+            Grid.SetColumn(show, 1);
+            Grid.SetColumn(test, 2);
+            keyRow.Children.Add(show);
+            keyRow.Children.Add(test);
+            groqControls.Children.Add(keyRow);
+
+            var link = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 8, 2, 0), FontFamily = K.Font, FontSize = 12.5, Foreground = K.B(K.Muted) };
+            link.Inlines.Add(new System.Windows.Documents.Run("Get a free key at "));
+            var hl = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("console.groq.com/keys")) { Foreground = K.B(K.Accent), TextDecorations = null, Cursor = Cursors.Hand };
+            hl.Click += delegate { Open("https://console.groq.com/keys"); };
+            link.Inlines.Add(hl);
+            link.Inlines.Add(new System.Windows.Documents.Run(" (takes about a minute)."));
+            groqControls.Children.Add(link);
+
+            keyStatus.Margin = new Thickness(2, 4, 2, 0);
+            groqControls.Children.Add(keyStatus);
+
+            show.Click += delegate { key.Reveal = !key.Reveal; show.Text = key.Reveal ? "Hide" : "Show"; };
+            test.Click += async delegate
+            {
+                test.IsEnabled = false;
+                Status("Checking your key with Groq...", K.Muted);
+                try
+                {
+                    await Groq.CheckKey(key.Text.Trim());
+                    Status("Your key works, so you're good to go.", K.Success);
+                }
+                catch (GroqException ex) { Status(ex.Message, K.Danger); }
+                catch (Exception ex) { Status("Couldn't check your key: " + ex.Message, K.Danger); }
+                finally { test.IsEnabled = true; }
+            };
+        }
+
+        void BuildParakeetControls()
+        {
+            parakeetHeader.Margin = new Thickness(0, 0, 0, 4);
+            parakeetHeader.Visibility = Visibility.Collapsed;
+            parakeetRow.Root.Margin = new Thickness(0, 8, 0, 0);
+            parakeetControls.Children.Add(parakeetDivider);
+            parakeetControls.Children.Add(parakeetHeader);
+            parakeetControls.Children.Add(parakeetRow.Root);
+        }
+
+        FrameworkElement BuildAdvancedToggle()
+        {
+            var bg = K.B(K.Surface);
+            var card = new Border
+            {
+                Background = bg,
+                CornerRadius = new CornerRadius(14),
+                BorderBrush = K.B(K.Dark ? K.Line : K.Alpha(K.Line, 160)),
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 20, 0, 0),
+                Padding = new Thickness(16, 12, 16, 12),
+                Cursor = Cursors.Hand,
+            };
+            if (!K.Dark) card.Effect = K.Shadow(14, 0.05);
+            K.Hover(card, bg, K.Surface, K.Surface2);
+
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            advArrow.VerticalAlignment = VerticalAlignment.Center;
+            advArrow.Margin = new Thickness(0, 0, 10, 0);
+            g.Children.Add(advArrow);
+
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            text.Children.Add(K.T("Advanced", 14, K.Text, FontWeights.SemiBold));
+            var sub = K.Wrap("Cloud models, live words, app rules, backup mics, recordings", 12.5, K.Muted);
+            sub.Margin = new Thickness(0, 2, 0, 0);
+            text.Children.Add(sub);
+            Grid.SetColumn(text, 1);
+            g.Children.Add(text);
+            card.Child = g;
+
+            card.MouseLeftButtonUp += delegate { SetAdvancedOpen(advancedPanel.Visibility != Visibility.Visible); };
+            return card;
+        }
+
+        public void SetAdvancedOpen(bool open)
+        {
+            advancedPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            advArrow.Text = open ? "\u25BE" : "\u25B8";
+        }
+
+        void BuildAdvancedPanel()
+        {
+            // Cloud models & Style per app (hidden in Offline mode)
+            cloudAdvSection.Children.Add(Heading("Cloud models & app rules"));
+            var gCloudAdv = new Group();
+            gCloudAdv.Add(Group.Row("Cloud speech model", speechHint, speech));
             cleanupRow.Children.Add(new Rectangle { Height = 1, Fill = K.B(K.Line), Margin = new Thickness(16, 0, 0, 0) });
             cleanupRow.Children.Add(Group.Row("Cleanup model", cleanupHint, cleanup));
-            styleBlock.Children.Add(cleanupRow);
-            g2.Add(styleBlock);
-            page.Children.Add(g2);
+            gCloudAdv.Add(cleanupRow);
+            cloudAdvSection.Children.Add(gCloudAdv);
             usage.Margin = new Thickness(6, 8, 6, 0);
-            page.Children.Add(usage);
+            cloudAdvSection.Children.Add(usage);
 
-            // Style per app
             var gAppStyles = new Group { Margin = new Thickness(0, 12, 0, 0) };
             var appHead = new StackPanel { Margin = new Thickness(16, 12, 14, 10) };
             appHead.Children.Add(K.T("Style per app", 14, K.Text, FontWeights.Medium));
-            var appDesc = K.Wrap("Use a different style in specific apps. Everything else uses your default style above.", 12.5, K.Muted);
+            var appDesc = K.Wrap("Use a different style in specific apps. Everything else uses your default style.", 12.5, K.Muted);
             appDesc.Margin = new Thickness(0, 2, 0, 0);
             appHead.Children.Add(appDesc);
             gAppStyles.Add(appHead);
@@ -879,204 +1161,167 @@ namespace Yappity
 
             appStyleRows.Margin = new Thickness(16, 0, 14, 12);
             gAppStyles.Add(appStyleRows);
-            page.Children.Add(gAppStyles);
+            cloudAdvSection.Children.Add(gAppStyles);
+            advancedPanel.Children.Add(cloudAdvSection);
 
-            // Live & offline (optional)
-            page.Children.Add(Heading("Local speech (optional)"));
-            noModelAlert.Background = K.B(K.AccentSoft);
-            noModelAlert.BorderBrush = K.B(K.Alpha(K.Accent, 90));
-            noModelAlert.BorderThickness = new Thickness(1);
-            var alertGrid = new Grid();
-            alertGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            alertGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var alertText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            alertText.Children.Add(K.T("No local model installed yet", 13.5, K.Text, FontWeights.SemiBold));
-            var alertSub = K.Wrap("Live words needs Moonshine installed on your PC. Tiny takes one click and works offline too.", 12.5, K.Muted);
-            alertSub.Margin = new Thickness(0, 2, 0, 0);
-            alertText.Children.Add(alertSub);
-            alertGrid.Children.Add(alertText);
-            installTinyAlert.Margin = new Thickness(14, 0, 0, 0);
-            installTinyAlert.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(installTinyAlert, 1);
-            alertGrid.Children.Add(installTinyAlert);
-            noModelAlert.Child = alertGrid;
-            page.Children.Add(noModelAlert);
-
-            var gLocal = new Group();
-            gLocal.Add(tinyRow.Root);
-            gLocal.Add(smallRow.Root);
-            gLocal.Add(Group.Row("Live words", K.Wrap("Optional: shows live words in a floating card while you talk, then types the clean text once you stop. English only.", 12.5, K.Muted), liveWords));
-            gLocal.Add(Group.Row("Local only", K.Wrap("Keep everything on this PC and never send audio to Groq. Requires an installed model above. English only.", 12.5, K.Muted), localOnly));
-            page.Children.Add(gLocal);
+            // Live words (Moonshine)
+            advancedPanel.Children.Add(Heading("Live words"));
+            var gLive = new Group();
+            gLive.Add(Group.Row("Live words", K.Wrap("Shows words in the bubble while you talk (English only). Needs a one-time download.", 12.5, K.Muted), liveWords));
+            liveModelsPanel.Children.Add(new Rectangle { Height = 1, Fill = K.B(K.Line), Margin = new Thickness(16, 0, 0, 0) });
+            liveModelsPanel.Children.Add(tinyRow.Root);
+            liveModelsPanel.Children.Add(new Rectangle { Height = 1, Fill = K.B(K.Line), Margin = new Thickness(16, 0, 0, 0) });
+            liveModelsPanel.Children.Add(smallRow.Root);
+            gLive.Add(liveModelsPanel);
+            advancedPanel.Children.Add(gLive);
             localStatus.Margin = new Thickness(6, 6, 6, 0);
             localStatus.Visibility = Visibility.Collapsed;
-            page.Children.Add(localStatus);
+            advancedPanel.Children.Add(localStatus);
 
-            // Dictionary
-            page.Children.Add(Heading("Dictionary"));
-            var g3 = new Group();
-            var dictBlock = new StackPanel { Margin = new Thickness(16, 12, 14, 14) };
-            var dictHint = K.Wrap("Names, brands or words Yappity gets wrong.", 12.5, K.Muted);
-            dictHint.Margin = new Thickness(0, 0, 0, 10);
-            dictBlock.Children.Add(dictHint);
-
-            var addRow = new Grid();
-            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            addWord.Margin = new Thickness(8, 0, 0, 0);
-            Grid.SetColumn(addWord, 1);
-            addRow.Children.Add(wordInput);
-            addRow.Children.Add(addWord);
-            dictBlock.Children.Add(addRow);
-
-            wordChips.Margin = new Thickness(0, 10, 0, 0);
-            emptyWords.Margin = new Thickness(2, 10, 0, 2);
-            dictBlock.Children.Add(wordChips);
-            dictBlock.Children.Add(emptyWords);
-
-            var wordButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-            exportWords.Margin = new Thickness(8, 0, 0, 0);
-            wordButtons.Children.Add(importWords);
-            wordButtons.Children.Add(exportWords);
-            dictBlock.Children.Add(wordButtons);
-            g3.Add(dictBlock);
-            page.Children.Add(g3);
-            wordsStatus.Margin = new Thickness(6, 6, 6, 0);
-            page.Children.Add(wordsStatus);
-
-            // Optional replacements (kept separate from the word list)
-            var gFixes = new Group { Margin = new Thickness(0, 10, 0, 0) };
-            var fixesHeader = Group.Row("Word fixes (optional)", fixesSummary, toggleFixes);
-            fixes.Box.AcceptsReturn = true;
-            fixesPanel.Margin = new Thickness(16, 0, 14, 14);
-            var fixesHint = K.Wrap("One per line, like \"yapity -> Yappity\". When speech-to-text writes the left side, Yappity swaps in the right side.", 12.5, K.Muted);
-            fixesHint.Margin = new Thickness(0, 0, 0, 8);
-            fixesPanel.Children.Add(fixesHint);
-            fixesPanel.Children.Add(fixes);
-            var fixesWrap = new StackPanel();
-            fixesWrap.Children.Add(fixesHeader);
-            fixesWrap.Children.Add(fixesPanel);
-            gFixes.Add(fixesWrap);
-            page.Children.Add(gFixes);
-
-            addWord.Click += AddWordFromInput;
-            wordInput.Box.KeyDown += delegate(object s, KeyEventArgs ev)
-            {
-                if (ev.Key == Key.Enter) { ev.Handled = true; AddWordFromInput(); }
-            };
-            toggleFixes.Click += delegate
-            {
-                bool showFixes = fixesPanel.Visibility != Visibility.Visible;
-                fixesPanel.Visibility = showFixes ? Visibility.Visible : Visibility.Collapsed;
-                toggleFixes.Text = showFixes ? "Hide" : "Show";
-            };
-            exportWords.Click += ExportWords;
-            importWords.Click += ImportWords;
-
-            // Other
-            page.Children.Add(Heading("Other"));
-            var g4 = new Group();
+            // Recording & bubble
+            advancedPanel.Children.Add(Heading("Recording & bubble"));
+            var gRecAdv = new Group();
+            gRecAdv.Add(Group.Row("Shortcut mode", modeHint, mode));
+            gRecAdv.Add(Group.Row("When you're done", outputHint, output));
+            var bubbleRight = new StackPanel { Orientation = Orientation.Horizontal };
+            resetSpot.Margin = new Thickness(8, 0, 0, 0);
+            bubbleRight.Children.Add(bubble);
+            bubbleRight.Children.Add(resetSpot);
+            gRecAdv.Add(Group.Row("Bubble position", bubbleHint, bubbleRight));
+            gRecAdv.Add(Group.Row("Keep recordings", keepHint, keep));
             var setupBtn = new PillButton("Open", false);
             setupBtn.Click += delegate { app.ShowSetup(1); };
-            g4.Add(Group.Row("Setup guide", K.Wrap("Walk through your Groq key, shortcut, and a quick test yap.", 12.5, K.Muted), setupBtn));
-            g4.Add(Group.Row("Sounds", K.Wrap("Play a soft chime when recording starts and stops.", 12.5, K.Muted), sounds));
-            g4.Add(Group.Row("Keep recordings", keepHint, keep));
-            g4.Add(Group.Row("Theme", themeHint, theme));
-            g4.Add(InstallRow());
-            g4.Add(StartupRow());
-            page.Children.Add(g4);
+            gRecAdv.Add(Group.Row("Setup guide", K.Wrap("Pick your speech engine, check your mic, and try a test yap.", 12.5, K.Muted), setupBtn));
+            gRecAdv.Add(InstallRow());
+            advancedPanel.Children.Add(gRecAdv);
 
-            var about = K.Wrap("Yappity " + App.Version + ". Your audio goes straight from your PC to Groq and nowhere else, and your key stays encrypted on this PC.", 12, K.Muted);
-            about.Margin = new Thickness(6, 18, 6, 0);
-            about.TextAlignment = TextAlignment.Center;
-            page.Children.Add(about);
-            page.Children.Add(aboutLinks);
+            // Backup microphones
+            advancedPanel.Children.Add(Heading("Backup microphones"));
+            var gMicAdv = new Group();
+            var micBlock = new StackPanel { Margin = new Thickness(16, 12, 14, 14) };
+            var micHint = K.Wrap("Uses your top connected mic first, and falls back down the list (then System default) if one is unplugged or silent.", 12.5, K.Muted);
+            micHint.Margin = new Thickness(0, 0, 0, 10);
+            micBlock.Children.Add(micHint);
+            micBlock.Children.Add(micList);
+            var micAddRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            micAddRow.Children.Add(addMic);
+            micBlock.Children.Add(micAddRow);
+            gMicAdv.Add(micBlock);
+            advancedPanel.Children.Add(gMicAdv);
+        }
 
-            Load();
+        sealed class EngineOption
+        {
+            public event Action Clicked;
+            public readonly string Id;
+            public readonly StackPanel Root = new StackPanel { Margin = new Thickness(16, 12, 14, 12) };
+            public readonly StackPanel Body = new StackPanel { Margin = new Thickness(28, 0, 0, 0), Visibility = Visibility.Collapsed };
+            readonly Border outerRing = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1.6), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 10, 0) };
+            readonly Ellipse innerDot = new Ellipse { Width = 9, Height = 9, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
 
-            appPicker.Opening += RefreshAppPicker;
-            addAppStyle.Click += AddAppStyle;
+            public EngineOption(string id, string title, string help)
+            {
+                Id = id;
+                outerRing.Child = innerDot;
+                outerRing.BorderBrush = K.B(K.Track);
+                innerDot.Fill = K.B(K.Accent);
 
-            saveTimer.Tick += delegate { saveTimer.Stop(); Save(); };
-            key.TextChanged += delegate { Changed(); };
-            fixes.TextChanged += delegate { Changed(); };
-            foreach (var p in new[] { mode, output, cleanup, language, keep, style })
-                p.Changed += delegate { Hints(); RefreshCleanupVisibility(); Changed(); };
-            speech.Changed += delegate
+                var header = new Grid { Cursor = Cursors.Hand, Background = Brushes.Transparent };
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                header.Children.Add(outerRing);
+
+                var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                text.Children.Add(K.T(title, 14, K.Text, FontWeights.SemiBold));
+                var desc = K.Wrap(help, 12.5, K.Muted);
+                desc.Margin = new Thickness(0, 2, 0, 0);
+                text.Children.Add(desc);
+                Grid.SetColumn(text, 1);
+                header.Children.Add(text);
+
+                header.MouseLeftButtonUp += delegate { if (Clicked != null) Clicked(); };
+                Root.Children.Add(header);
+                Root.Children.Add(Body);
+            }
+
+            public void SetSelected(bool selected)
             {
-                Hints();
-                RefreshCleanupVisibility();
-                RefreshLocalUi();
-                Usage();
-                Changed();
-                if (!loading && speech.Value == ParakeetStt.ModelId && !ParakeetStt.IsDownloaded() && localCts == null)
-                    StartLocalDownload(ParakeetStt.ModelId);
-            };
-            autoFallback.Changed += delegate { Changed(); };
-            bubble.Changed += delegate
-            {
-                app.ResetBubbleSpots();
-                Hints();
-                RefreshSpotButton();
-                Changed();
-            };
-            resetSpot.Click += delegate
-            {
-                app.ResetBubbleSpots();
-                RefreshSpotButton();
-            };
-            sounds.Changed += delegate { Changed(); };
-            addMic.Opening += RefreshAddMicChoices;
-            addMic.Changed += delegate
-            {
-                string picked = addMic.Value;
-                if (!string.IsNullOrEmpty(picked) && !app.Settings.MicPriority.Contains(picked))
-                {
-                    app.Settings.MicPriority.Add(picked);
-                    Store.SaveSettings(app.Settings);
-                    RebuildMicList();
-                }
-                RefreshAddMicChoices();
-            };
-            WireParakeetRow();
-            WireModelRow(tinyRow);
-            WireModelRow(smallRow);
-            app.StateChanged += OnAppStateChanged;
-            installTinyAlert.Click += delegate { StartLocalDownload("tiny"); };
-            liveWords.Changed += delegate
-            {
-                if (liveWords.IsOn && string.IsNullOrEmpty(app.Settings.LocalModel))
-                {
-                    if (LocalStt.IsDownloaded("tiny")) app.Settings.LocalModel = "tiny";
-                    else if (LocalStt.IsDownloaded("small")) app.Settings.LocalModel = "small";
-                }
-                RefreshLocalUi();
-                Changed();
-            };
-            localOnly.Changed += delegate
-            {
-                if (localOnly.IsOn && string.IsNullOrEmpty(app.Settings.LocalModel))
-                {
-                    if (LocalStt.IsDownloaded("tiny")) app.Settings.LocalModel = "tiny";
-                    else if (LocalStt.IsDownloaded("small")) app.Settings.LocalModel = "small";
-                }
-                RefreshLocalUi();
-                RefreshCleanupVisibility();
-                Changed();
-            };
-            theme.Changed += delegate
+                outerRing.BorderBrush = K.B(selected ? K.Accent : K.Track);
+                innerDot.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+                Body.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+
+        static void DetachFromParent(FrameworkElement child)
+        {
+            var parent = child.Parent as Panel;
+            if (parent != null) parent.Children.Remove(child);
+        }
+
+        public void SelectEngine(string modeId)
+        {
+            engineMode = modeId;
+            RefreshEngineUi();
+            RefreshOfflineVisibility();
+            Hints();
+            Usage();
+            RefreshAboutText();
+            if (!loading)
             {
                 saveTimer.Stop();
                 Save();
-                app.Settings.Theme = theme.Value;
-                Store.SaveSettings(app.Settings);
-                app.ApplyTheme();
-            };
-            startup.Changed += delegate
+            }
+        }
+
+        void RefreshEngineUi()
+        {
+            optCloud.SetSelected(engineMode == "cloud");
+            optOffline.SetSelected(engineMode == "offline");
+            optHybrid.SetSelected(engineMode == "hybrid");
+
+            DetachFromParent(groqControls);
+            DetachFromParent(parakeetControls);
+
+            if (engineMode == "cloud")
             {
-                try { Store.StartsWithWindows = startup.IsOn; }
-                catch (Exception e) { Store.Log("Startup setting failed: " + e.Message); }
-            };
+                optCloud.Body.Children.Add(groqControls);
+            }
+            else if (engineMode == "offline")
+            {
+                parakeetDivider.Visibility = Visibility.Collapsed;
+                parakeetHeader.Visibility = Visibility.Collapsed;
+                parakeetRow.Root.Margin = new Thickness(0, 8, 0, 0);
+                optOffline.Body.Children.Add(parakeetControls);
+            }
+            else
+            {
+                optHybrid.Body.Children.Add(groqControls);
+                parakeetDivider.Visibility = Visibility.Visible;
+                parakeetHeader.Visibility = Visibility.Visible;
+                parakeetRow.Root.Margin = new Thickness(0, 0, 0, 0);
+                optHybrid.Body.Children.Add(parakeetControls);
+            }
+
+            if (welcomeCard != null)
+                welcomeCard.Visibility = (string.IsNullOrEmpty(key.Text.Trim()) && engineMode != "offline" && !ParakeetStt.IsDownloaded())
+                    ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        void RefreshOfflineVisibility()
+        {
+            bool offline = engineMode == "offline";
+            styleLangHeading.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
+            styleLangGroup.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
+            cloudAdvSection.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
+            bool showCleanup = !offline && (style.Value != "raw" || HasNonRawAppStyle());
+            cleanupRow.Visibility = showCleanup ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        void RefreshAboutText()
+        {
+            aboutText.Text = engineMode == "offline"
+                ? "Yappity " + App.Version + ". Everything runs on this PC. Nothing is sent anywhere."
+                : "Yappity " + App.Version + ". Cloud audio goes straight from your PC to Groq and nowhere else, and your key stays encrypted on this PC.";
         }
 
         FrameworkElement Welcome()
@@ -1094,7 +1339,7 @@ namespace Yappity
             }
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             text.Children.Add(K.T("Hi, I'm Yappy-chan!", 17, K.Text, FontWeights.Bold));
-            var body = K.Wrap("Paste your free Groq key below and you're ready. " + app.HowTo() + " I'll type it wherever your cursor is.", 13, K.Muted);
+            var body = K.Wrap("Pick Cloud (with a free Groq key) or Offline below and you're ready. " + app.HowTo() + " I'll type it wherever your cursor is.", 13, K.Muted);
             body.Margin = new Thickness(0, 5, 0, 0);
             text.Children.Add(body);
             Grid.SetColumn(text, 1);
@@ -1139,7 +1384,7 @@ namespace Yappity
         static TextBlock Heading(string text)
         {
             var t = K.T(text, 13, K.Muted, FontWeights.SemiBold);
-            t.Margin = new Thickness(6, 22, 0, 8);
+            t.Margin = new Thickness(6, 20, 0, 8);
             return t;
         }
 
@@ -1153,6 +1398,7 @@ namespace Yappity
         public void Opened()
         {
             Usage();
+            RefreshBasicMicChoices();
             RebuildMicList();
             RefreshAddMicChoices();
             RebuildAppStyles();
@@ -1162,7 +1408,7 @@ namespace Yappity
             {
                 var ignored = app.RefreshUpdateAsync();
             }
-            if (key.Text.Length == 0) key.FocusInput();
+            if (engineMode != "offline" && key.Text.Length == 0) key.FocusInput();
         }
 
         public void Reload() { Load(); }
@@ -1219,8 +1465,8 @@ namespace Yappity
             else
             {
                 shortcutHint.Text = KeyboardHook.IsModifier(shortcutVk) && shortcutMods == 0
-                    ? "Tap it to start and tap it again to stop, or hold it in Hold mode. Using it in a normal shortcut, like Ctrl + C, still works. Pick another one from Presets, or click the keys to record your own."
-                    : "Pick one from Presets, or click the keys and press your own. Right Ctrl is the default.";
+                    ? "Tap it to start and tap it again to stop. Pick a preset or click Change."
+                    : "Pick a preset, or click Change and press your own keys.";
                 shortcutHint.Foreground = K.B(K.Muted);
             }
         }
@@ -1235,7 +1481,6 @@ namespace Yappity
             speechHint.Text = speech.Selected.About;
             cleanupHint.Text = cleanup.Selected.About;
             languageHint.Text = language.Selected.About;
-            themeHint.Text = theme.Selected.About;
             keepHint.Text = keep.Selected.About;
             styleHint.Text = style.Selected.About;
         }
@@ -1248,21 +1493,17 @@ namespace Yappity
             return false;
         }
 
-        void RefreshCleanupVisibility()
-        {
-            bool showCleanup = (style.Value != "raw" || HasNonRawAppStyle()) && !localOnly.IsOn;
-            cleanupRow.Visibility = showCleanup ? Visibility.Visible : Visibility.Collapsed;
-        }
-
         void Usage()
         {
-            if (speech.Value == ParakeetStt.ModelId)
+            if (engineMode == "offline")
             {
-                usage.Text = "Parakeet runs locally on your PC with no daily limit. Groq Whisper stays ready for Taglish and fallback.";
+                usage.Text = "";
+                usage.Visibility = Visibility.Collapsed;
                 return;
             }
+            usage.Visibility = Visibility.Visible;
             int a = Groq.Remaining(speech.Value);
-            int b = cleanup.Value.Length > 0 ? Groq.Remaining(cleanup.Value) : -1;
+            int b = Groq.Remaining(cleanup.Value);
             if (a < 0 && b < 0)
                 usage.Text = "After your first yap, this line shows how many recordings and cleanups your key has left today.";
             else
@@ -1276,8 +1517,8 @@ namespace Yappity
         {
             loading = true;
             var s = app.Settings;
-            if (welcomeCard != null)
-                welcomeCard.Visibility = (string.IsNullOrEmpty(s.ApiKey) && s.SpeechModel != ParakeetStt.ModelId && !ParakeetStt.IsDownloaded()) ? Visibility.Visible : Visibility.Collapsed;
+            engineMode = (s.LocalOnly || s.SpeechModel == ParakeetStt.ModelId) ? "offline" : s.AutoFallback ? "hybrid" : "cloud";
+
             key.Text = s.ApiKey;
             shortcutVk = s.ShortcutVk;
             shortcutMods = s.ShortcutMods;
@@ -1285,20 +1526,21 @@ namespace Yappity
             mode.Value = s.Mode;
             output.Value = s.Output;
             bubble.Value = s.Bubble;
-            speech.Value = s.SpeechModel;
-            cleanup.Value = s.CleanupModel;
+            speech.Value = s.SpeechModel == ParakeetStt.ModelId ? Groq.CloudSpeechModels[0].Id : s.SpeechModel;
+            cleanup.Value = string.IsNullOrEmpty(s.CleanupModel) ? Groq.CleanupModels[0].Id : s.CleanupModel;
             language.Value = s.Language;
-            theme.Value = s.Theme;
             keep.Value = s.KeepAudioDays.ToString();
             style.Value = s.Style;
-            liveWords.IsOn = !string.Equals(s.LiveWords, "off", StringComparison.OrdinalIgnoreCase);
-            localOnly.IsOn = s.LocalOnly;
-            autoFallback.IsOn = s.AutoFallback;
+            liveWords.IsOn = string.Equals(s.LiveWords, "bubble", StringComparison.OrdinalIgnoreCase);
             sounds.IsOn = s.Sounds;
-            RefreshCleanupVisibility();
+
+            RefreshEngineUi();
+            RefreshOfflineVisibility();
+            RefreshAboutText();
             RebuildAppStyles();
             RefreshAboutLinks();
             RefreshLocalUi();
+            RefreshBasicMicChoices();
             RebuildMicList();
             RefreshAddMicChoices();
             RefreshSpotButton();
@@ -1332,23 +1574,25 @@ namespace Yappity
             s.Mode = mode.Value;
             s.Output = output.Value;
             s.Bubble = bubble.Value;
-            s.SpeechModel = speech.Value;
+            s.SpeechModel = engineMode == "offline" ? ParakeetStt.ModelId : speech.Value;
             s.CleanupModel = cleanup.Value;
             s.Language = language.Value;
             int days;
             if (int.TryParse(keep.Value, out days)) s.KeepAudioDays = days;
             s.Style = style.Value;
             s.LiveWords = liveWords.IsOn ? "bubble" : "off";
-            s.LocalOnly = localOnly.IsOn;
-            s.AutoFallback = autoFallback.IsOn;
+            s.LocalOnly = engineMode == "offline";
+            s.AutoFallback = engineMode == "hybrid";
             s.Sounds = sounds.IsOn;
             app.ApplySettings();
             SaveWords();
             if (s.KeepAudioDays != prevKeepDays) app.PruneAudio();
             if (keyChanged)
+            {
                 Status(string.IsNullOrEmpty(s.ApiKey) ? "Your key was removed." : "Saved. Press Test to make sure Groq accepts it.", K.Muted);
+                RefreshEngineUi();
+            }
             Usage();
-            // Only the empty-state shortcut hint in History depends on Settings.
             if (shortcutChanged && app.History.Count == 0) app.RefreshHistory();
         }
 
@@ -1411,7 +1655,7 @@ namespace Yappity
         void UpdateFixesSummary()
         {
             int n = app.Words.Fixes.Count;
-            fixesSummary.Text = n == 0 ? "Automatically swap a wrong spelling for the right one." : n + (n == 1 ? " fix active." : " fixes active.");
+            fixesSummary.Text = n == 0 ? "Swap wrong spellings and import or export words." : n + (n == 1 ? " fix active." : " fixes active.");
         }
 
         void SaveWords()
@@ -1566,33 +1810,15 @@ namespace Yappity
                     localCts.Cancel();
                     return;
                 }
-                if (ParakeetStt.IsDownloaded())
-                {
-                    if (app.IsBusyOrRecording || localModelBusy)
-                    {
-                        SetLocalStatus("Finish recording before changing speech models.", K.Muted);
-                        return;
-                    }
-                    bool active = speech.Value == ParakeetStt.ModelId;
-                    speech.Value = active ? Groq.SpeechModels[0].Id : ParakeetStt.ModelId;
-                    saveTimer.Stop();
-                    app.Settings.SpeechModel = speech.Value;
-                    app.ApplySettings();
-                    Hints();
-                    Usage();
-                    RefreshLocalUi();
-                }
-                else
-                {
+                if (!ParakeetStt.IsDownloaded())
                     StartLocalDownload(ParakeetStt.ModelId);
-                }
             };
             parakeetRow.RemoveBtn.Click += async delegate
             {
                 if (!ParakeetStt.IsDownloaded()) return;
                 if (app.IsBusyOrRecording || localModelBusy)
                 {
-                    SetLocalStatus("Finish recording before removing Parakeet.", K.Muted);
+                    parakeetRow.SetProgress(0, "Finish recording before removing Parakeet.", K.Muted);
                     return;
                 }
                 localModelBusy = true;
@@ -1606,26 +1832,15 @@ namespace Yappity
                 {
                     localModelBusy = false;
                     RefreshLocalUi();
-                    SetLocalStatus(e.Message, K.Danger);
+                    parakeetRow.SetProgress(0, e.Message, K.Danger);
                     return;
                 }
                 localModelBusy = false;
-                if (app.Settings.SpeechModel == ParakeetStt.ModelId)
-                {
-                    app.Settings.SpeechModel = Groq.SpeechModels[0].Id;
-                    speech.Value = app.Settings.SpeechModel;
-                }
-                if (app.Settings.LocalOnly && !LocalStt.IsDownloaded(app.Settings.LocalModel))
-                {
-                    app.Settings.LocalOnly = false;
-                    localOnly.IsOn = false;
-                }
                 app.ApplySettings(false);
-                Hints();
-                Usage();
-                RefreshCleanupVisibility();
+                RefreshEngineUi();
+                RefreshOfflineVisibility();
                 RefreshLocalUi();
-                SetLocalStatus("Parakeet removed" + (freed > 0 ? " (freed " + LocalStt.FormatSize(freed) + ")." : "."), K.Muted);
+                parakeetRow.SetProgress(0, "Parakeet removed" + (freed > 0 ? " (freed " + LocalStt.FormatSize(freed) + ")." : "."), K.Muted);
             };
         }
 
@@ -1645,7 +1860,6 @@ namespace Yappity
             {
                 if (downloadingId == row.Id && localCts != null)
                 {
-                    // Debounce double-click on Install so the second click doesn't trigger Cancel immediately.
                     if ((DateTime.UtcNow - downloadStartedUtc).TotalMilliseconds < 500) return;
                     localCts.Cancel();
                     return;
@@ -1654,20 +1868,16 @@ namespace Yappity
                 {
                     if (app.IsBusyOrRecording || localModelBusy)
                     {
-                        SetLocalStatus("Finish recording before changing local models.", K.Muted);
+                        SetLocalStatus("Finish recording before changing live words.", K.Muted);
                         return;
                     }
                     if (app.Settings.LocalModel == row.Id)
                     {
                         app.Settings.LocalModel = "";
-                        if (app.Settings.LocalOnly && !ParakeetStt.IsDownloaded())
-                        {
-                            app.Settings.LocalOnly = false;
-                            localOnly.IsOn = false;
-                        }
+                        liveWords.IsOn = false;
+                        app.Settings.LiveWords = "off";
                         app.ApplySettings(false);
                         localModelBusy = true;
-                        RefreshCleanupVisibility();
                         RefreshLocalUi();
                         try
                         {
@@ -1682,9 +1892,10 @@ namespace Yappity
                     else
                     {
                         app.Settings.LocalModel = row.Id;
+                        liveWords.IsOn = true;
+                        app.Settings.LiveWords = "bubble";
                         var ignored = System.Threading.Tasks.Task.Run(delegate { LocalStt.CancelPendingUnload(); });
                         app.ApplySettings();
-                        RefreshCleanupVisibility();
                         RefreshLocalUi();
                     }
                 }
@@ -1698,7 +1909,7 @@ namespace Yappity
                 if (!LocalStt.IsDownloaded(row.Id)) return;
                 if (app.IsBusyOrRecording || localModelBusy)
                 {
-                    SetLocalStatus("Finish recording before removing a local model.", K.Muted);
+                    SetLocalStatus("Finish recording before removing live words.", K.Muted);
                     return;
                 }
                 localModelBusy = true;
@@ -1720,17 +1931,17 @@ namespace Yappity
                 {
                     string other = row.Id == "tiny" ? "small" : "tiny";
                     app.Settings.LocalModel = LocalStt.IsDownloaded(other) ? other : "";
-                    if (app.Settings.LocalModel.Length == 0 && app.Settings.LocalOnly && !ParakeetStt.IsDownloaded())
+                    if (app.Settings.LocalModel.Length == 0)
                     {
-                        app.Settings.LocalOnly = false;
-                        localOnly.IsOn = false;
+                        liveWords.IsOn = false;
+                        app.Settings.LiveWords = "off";
                     }
                 }
                 app.ApplySettings(false);
                 var trimIgnored = System.Threading.Tasks.Task.Run(delegate { Native.TrimMemory(); });
-                RefreshCleanupVisibility();
                 RefreshLocalUi();
-                SetLocalStatus(LocalStt.DisplayName(row.Id) + " removed" + (freed > 0 ? " (freed " + LocalStt.FormatSize(freed) + ")." : "."), K.Muted);
+                string label = row.Id == "tiny" ? "Fast live words" : "Accurate live words";
+                SetLocalStatus(label + " removed" + (freed > 0 ? " (freed " + LocalStt.FormatSize(freed) + ")." : "."), K.Muted);
             };
         }
 
@@ -1750,10 +1961,8 @@ namespace Yappity
         void RefreshLocalUi()
         {
             bool anyInstalled = LocalStt.IsDownloaded("tiny") || LocalStt.IsDownloaded("small");
-            bool busy = localCts != null;
-            bool warnMissing = (liveWords.IsOn || (localOnly.IsOn && !ParakeetStt.IsDownloaded())) && !anyInstalled && !busy;
-            noModelAlert.Visibility = warnMissing ? Visibility.Visible : Visibility.Collapsed;
-            installTinyAlert.Text = "Install Tiny (" + LocalStt.FormatSize(LocalStt.DownloadBytes("tiny")) + ")";
+            bool liveDownloading = localCts != null && (downloadingId == "tiny" || downloadingId == "small");
+            liveModelsPanel.Visibility = (liveWords.IsOn || anyInstalled || liveDownloading) ? Visibility.Visible : Visibility.Collapsed;
 
             RefreshParakeetRow();
             RefreshModelRow(tinyRow, anyInstalled);
@@ -1765,20 +1974,19 @@ namespace Yappity
             bool downloading = downloadingId == ParakeetStt.ModelId && localCts != null;
             bool otherDownloading = localCts != null && downloadingId != ParakeetStt.ModelId;
             bool ready = ParakeetStt.IsDownloaded();
-            bool active = speech.Value == ParakeetStt.ModelId;
             bool sttBusy = app.IsBusyOrRecording || localModelBusy;
 
             if (ready)
             {
                 string disk = LocalStt.FormatSize(ParakeetStt.InstalledBytes());
-                parakeetRow.Info.Text = "Offline push-to-talk (English only) \u00B7 " + disk + " on disk \u00B7 Auto-fallback ready";
-                parakeetRow.StateBadgeText.Text = active ? "Active" : "Installed";
+                parakeetRow.Info.Text = disk + " on this PC \u00B7 English only";
+                parakeetRow.StateBadgeText.Text = "Ready";
                 parakeetRow.StateBadge.Visibility = Visibility.Visible;
             }
             else
             {
                 string dl = LocalStt.FormatSize(ParakeetStt.DownloadBytes());
-                parakeetRow.Info.Text = "Offline push-to-talk (English only) \u00B7 " + dl + " download \u00B7 Also backs up Groq offline";
+                parakeetRow.Info.Text = "One-time " + dl + " download \u00B7 English only";
                 parakeetRow.StateBadge.Visibility = Visibility.Collapsed;
             }
 
@@ -1789,22 +1997,22 @@ namespace Yappity
                 parakeetRow.PrimaryBtn.Primary = false;
                 parakeetRow.PrimaryBtn.Text = "Cancel";
                 parakeetRow.PrimaryBtn.IsEnabled = true;
+                parakeetRow.PrimaryBtn.Visibility = Visibility.Visible;
                 parakeetRow.RemoveBtn.Visibility = Visibility.Collapsed;
             }
             else if (ready)
             {
-                parakeetRow.PrimaryBtn.Primary = false;
-                parakeetRow.PrimaryBtn.Text = active ? "Use Groq" : "Use";
-                parakeetRow.PrimaryBtn.IsEnabled = !otherDownloading && !sttBusy;
+                parakeetRow.PrimaryBtn.Visibility = Visibility.Collapsed;
                 parakeetRow.RemoveBtn.Text = "Remove";
                 parakeetRow.RemoveBtn.IsEnabled = !otherDownloading && !sttBusy;
                 parakeetRow.RemoveBtn.Visibility = Visibility.Visible;
             }
             else
             {
-                parakeetRow.PrimaryBtn.Primary = active;
+                parakeetRow.PrimaryBtn.Primary = true;
                 parakeetRow.PrimaryBtn.Text = "Download (" + LocalStt.FormatSize(ParakeetStt.DownloadBytes()) + ")";
                 parakeetRow.PrimaryBtn.IsEnabled = !otherDownloading;
+                parakeetRow.PrimaryBtn.Visibility = Visibility.Visible;
                 parakeetRow.RemoveBtn.Visibility = Visibility.Collapsed;
             }
         }
@@ -1816,20 +2024,19 @@ namespace Yappity
             bool ready = LocalStt.IsDownloaded(row.Id);
             bool active = ready && app.Settings.LocalModel == row.Id;
             bool sttBusy = app.IsBusyOrRecording || localModelBusy;
-            string ram = row.Id == "tiny" ? "~120 MB RAM" : "~400 MB RAM";
-            string lead = row.Id == "tiny" ? "Fast English live words & offline backup" : "More accurate English live words & offline backup";
+            string lead = row.Id == "tiny" ? "Quick live words as you talk" : "More accurate live words, uses more disk space";
 
             if (ready)
             {
                 string disk = LocalStt.FormatSize(LocalStt.InstalledBytes(row.Id));
-                row.Info.Text = lead + " \u00B7 " + disk + " on disk \u00B7 " + ram;
+                row.Info.Text = lead + " \u00B7 " + disk + " on disk";
                 row.StateBadgeText.Text = active ? "Active" : "Installed";
                 row.StateBadge.Visibility = Visibility.Visible;
             }
             else
             {
                 string dl = LocalStt.FormatSize(LocalStt.DownloadBytes(row.Id));
-                row.Info.Text = lead + " \u00B7 " + dl + " download \u00B7 " + ram;
+                row.Info.Text = lead + " \u00B7 " + dl + " download";
                 row.StateBadge.Visibility = Visibility.Collapsed;
             }
 
@@ -1854,7 +2061,7 @@ namespace Yappity
             else
             {
                 row.PrimaryBtn.Primary = row.Id == "tiny" && !anyInstalled;
-                row.PrimaryBtn.Text = "Install";
+                row.PrimaryBtn.Text = "Download";
                 row.PrimaryBtn.IsEnabled = !otherDownloading;
                 row.RemoveBtn.Visibility = Visibility.Collapsed;
             }
@@ -1897,9 +2104,9 @@ namespace Yappity
                         localCts = null;
                         downloadingId = null;
                         if (row != null) row.SetProgress(0, null, K.Muted);
+                        RefreshEngineUi();
                         RefreshLocalUi();
-                        RefreshCleanupVisibility();
-                        SetLocalStatus("Parakeet (local, English) is installed and ready.", K.Success);
+                        parakeetRow.SetProgress(0, "Parakeet is installed and ready.", K.Success);
                     }
                     return;
                 }
@@ -1911,32 +2118,28 @@ namespace Yappity
                     saveTimer.Stop();
                     app.Settings.LocalModel = id;
                     app.Settings.LiveWords = liveWords.IsOn ? "bubble" : "off";
-                    app.Settings.LocalOnly = localOnly.IsOn;
                     app.ApplySettings();
                     if (row != null) row.SetProgress(0, null, K.Muted);
                     RefreshLocalUi();
-                    RefreshCleanupVisibility();
-                    bool shouldPrewarm = liveWords.IsOn || localOnly.IsOn || string.IsNullOrEmpty(app.Settings.ApiKey);
-                    if (shouldPrewarm)
+                    if (liveWords.IsOn)
                     {
-                        // Track activeOps before RefreshLocalUi so Turn off/Remove stay disabled while loading in background.
                         var warmTask = LocalStt.WarmUpAsync(id, delegate { return app.Settings.LocalModel == id; });
                         RefreshLocalUi();
-                        SetLocalStatus(LocalStt.DisplayName(id) + " is installed and loading...", K.Muted);
+                        SetLocalStatus("Live words downloaded and loading...", K.Muted);
                         var ignored = warmTask.ContinueWith(delegate
                         {
                             Dispatcher.BeginInvoke((Action)delegate
                             {
                                 RefreshLocalUi();
                                 if (LocalStt.IsDownloaded(id) && app.Settings.LocalModel == id)
-                                    SetLocalStatus(LocalStt.DisplayName(id) + " is installed and ready.", K.Success);
+                                    SetLocalStatus("Live words ready.", K.Success);
                                 app.ScheduleTrimPublic();
                             });
                         });
                     }
                     else
                     {
-                        SetLocalStatus(LocalStt.DisplayName(id) + " is installed for offline backup.", K.Success);
+                        SetLocalStatus("Live words downloaded.", K.Success);
                     }
                 }
             }
@@ -1948,8 +2151,8 @@ namespace Yappity
                     downloadingId = null;
                     if (row != null) row.SetProgress(0, null, K.Muted);
                     RefreshLocalUi();
-                    string label = id == ParakeetStt.ModelId ? "Parakeet" : LocalStt.DisplayName(id);
-                    SetLocalStatus(label + " install cancelled.", K.Muted);
+                    if (id == ParakeetStt.ModelId) parakeetRow.SetProgress(0, "Download cancelled.", K.Muted);
+                    else SetLocalStatus("Download cancelled.", K.Muted);
                 }
             }
             catch (Exception e)
@@ -1959,7 +2162,7 @@ namespace Yappity
                     localCts = null;
                     downloadingId = null;
                     RefreshLocalUi();
-                    if (row != null) row.SetProgress(0, "Couldn't install: " + e.Message, K.Danger);
+                    if (row != null) row.SetProgress(0, "Couldn't download: " + e.Message, K.Danger);
                 }
             }
         }
@@ -1968,6 +2171,25 @@ namespace Yappity
         {
             bool hasSpots = app.Settings.BubbleSpots != null && app.Settings.BubbleSpots.Count > 0;
             resetSpot.Visibility = hasSpots ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        void RefreshBasicMicChoices()
+        {
+            var connected = Recorder.ListDevices();
+            var list = new List<Choice>();
+            list.Add(new Choice("", "System default", ""));
+            string current = app.Settings.MicPriority != null && app.Settings.MicPriority.Count > 0 ? app.Settings.MicPriority[0] : "";
+            bool foundCurrent = string.IsNullOrEmpty(current);
+            foreach (var d in connected)
+            {
+                list.Add(new Choice(d.Name, d.Name, ""));
+                if (!foundCurrent && string.Equals(d.Name, current, StringComparison.OrdinalIgnoreCase))
+                    foundCurrent = true;
+            }
+            if (!foundCurrent && !string.IsNullOrEmpty(current))
+                list.Add(new Choice(current, current + " (not connected)", ""));
+            basicMic.SetChoices(list.ToArray());
+            basicMic.Value = current;
         }
 
         void RefreshAddMicChoices()
@@ -1984,7 +2206,7 @@ namespace Yappity
             if (list.Count == 0) list.Add(new Choice("", "No other mics connected", ""));
             addMic.SetChoices(list.ToArray());
             addMic.Value = "";
-            addMic.Text = "Add mic";
+            addMic.Text = "Add backup mic";
         }
 
         void RebuildMicList()
@@ -2015,6 +2237,7 @@ namespace Yappity
                 {
                     app.Settings.MicPriority.RemoveAt(idx);
                     Store.SaveSettings(app.Settings);
+                    RefreshBasicMicChoices();
                     RebuildMicList();
                     RefreshAddMicChoices();
                 }));
@@ -2036,6 +2259,7 @@ namespace Yappity
             list[index] = list[target];
             list[target] = item;
             Store.SaveSettings(app.Settings);
+            RefreshBasicMicChoices();
             RebuildMicList();
         }
 
@@ -2113,7 +2337,7 @@ namespace Yappity
                     if (app.Settings.AppStyles != null)
                         app.Settings.AppStyles[appExe] = rowStyle.Value;
                     app.ApplySettings();
-                    RefreshCleanupVisibility();
+                    RefreshOfflineVisibility();
                 };
                 Grid.SetColumn(rowStyle, 1);
                 row.Children.Add(rowStyle);
@@ -2129,7 +2353,7 @@ namespace Yappity
                 {
                     if (app.Settings.AppStyles == null || !app.Settings.AppStyles.Remove(appExe)) return;
                     app.ApplySettings();
-                    RefreshCleanupVisibility();
+                    RefreshOfflineVisibility();
                     RebuildAppStyles();
                 };
                 Grid.SetColumn(remove, 2);
@@ -2148,7 +2372,7 @@ namespace Yappity
             string chosen = string.IsNullOrEmpty(appStylePicker.Value) ? "clean" : appStylePicker.Value;
             app.Settings.AppStyles[exe] = chosen;
             app.ApplySettings();
-            RefreshCleanupVisibility();
+            RefreshOfflineVisibility();
             RebuildAppStyles();
         }
 
