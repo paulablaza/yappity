@@ -37,6 +37,7 @@ namespace Yappity
         public string LatestKnownVersion { get; set; }
         public string LatestKnownUrl { get; set; }
         public string LastMicName { get; set; }
+        public string MicKeep { get; set; } // a non-default mic the user said is fine, so no more alerts for it
 
         public Settings()
         {
@@ -65,6 +66,7 @@ namespace Yappity
             LatestKnownVersion = "";
             LatestKnownUrl = "";
             LastMicName = "";
+            MicKeep = "";
         }
 
         [ScriptIgnore]
@@ -168,6 +170,7 @@ namespace Yappity
                     if (s.LatestKnownVersion == null) s.LatestKnownVersion = "";
                     if (s.LatestKnownUrl == null) s.LatestKnownUrl = "";
                     if (s.LastMicName == null) s.LastMicName = "";
+                    if (s.MicKeep == null) s.MicKeep = "";
                     return s;
                 }
             }

@@ -43,16 +43,19 @@ namespace Yappity
         IntPtr winEventHook;
         MainWindow window;
         DateTime startedAt;
-        sealed class MicAlertInfo
+        // Why a yap used a mic the user may not expect.
+        // 'a' = the picked mic didn't answer, 'b' = Windows switched its default,
+        // 'c' = the picked mic is not the Windows default.
+        internal sealed class MicAlertInfo
         {
-            public readonly string Expected;
+            public readonly char Kind;
             public readonly string Actual;
-            public readonly bool Picked;
-            public MicAlertInfo(string expected, string actual, bool picked)
+            public readonly string Other;
+            public MicAlertInfo(char kind, string actual, string other)
             {
-                Expected = expected;
+                Kind = kind;
                 Actual = actual;
-                Picked = picked;
+                Other = other;
             }
         }
 
@@ -72,8 +75,7 @@ namespace Yappity
         LiveState live;
         readonly HashSet<string> alertedMicPairs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool lastBalloonWasMic;
-        public string LastMicMismatchActual { get; private set; }
-        public string LastMicMismatchExpected { get; private set; }
+        public MicAlertInfo LastMicAlert { get; private set; }
         readonly object micGate = new object();
         List<string> micNames;
         int micIndex;
@@ -313,7 +315,7 @@ namespace Yappity
         {
             micMenu.DropDownItems.Clear();
             string defName = Recorder.DefaultDeviceName();
-            string defLabel = !string.IsNullOrEmpty(defName) ? "System default (" + defName + ")" : "System default";
+            string defLabel = !string.IsNullOrEmpty(defName) ? "System default (" + PrettyMic(defName) + ")" : "System default";
             string current = Settings.MicPriority != null && Settings.MicPriority.Count > 0
                 ? (Settings.MicPriority[0] ?? "").Trim() : "";
 
@@ -325,7 +327,7 @@ namespace Yappity
             foreach (var d in Recorder.ListDevices())
             {
                 string micName = d.Name;
-                var item = Theme.Item(micName, delegate { UseMic(micName); });
+                var item = Theme.Item(PrettyMic(micName), delegate { UseMic(micName); });
                 bool isCurrent = current.Length > 0 && string.Equals(micName, current, StringComparison.OrdinalIgnoreCase);
                 if (isCurrent) foundCurrent = true;
                 item.Checked = isCurrent;
@@ -333,7 +335,7 @@ namespace Yappity
             }
             if (!foundCurrent && current.Length > 0)
             {
-                var missing = Theme.Item(current + " (not connected)", null);
+                var missing = Theme.Item(PrettyMic(current) + " (not connected)", null);
                 missing.Enabled = false;
                 missing.Checked = true;
                 micMenu.DropDownItems.Add(missing);
@@ -459,20 +461,18 @@ namespace Yappity
 
             string picked = (Settings.MicPriority != null && Settings.MicPriority.Count > 0)
                 ? (Settings.MicPriority[0] ?? "").Trim() : "";
-            bool hasPicked = picked.Length > 0;
-            string expected = hasPicked ? picked : (Settings.LastMicName ?? "").Trim();
+            string last = (Settings.LastMicName ?? "").Trim();
+            string def = Recorder.DefaultDeviceName();
+            MicAlertInfo alert = null;
+            if (picked.Length > 0 && !SameMic(actual, picked))
+                alert = new MicAlertInfo('a', actual, picked);
+            else if (picked.Length == 0 && last.Length > 0 && !SameMic(actual, last))
+                alert = new MicAlertInfo('b', actual, last);
+            else if (picked.Length > 0 && !string.IsNullOrEmpty(def) && !SameMic(actual, def) && !SameMic(actual, Settings.MicKeep))
+                alert = new MicAlertInfo('c', actual, def);
 
-            if (!string.IsNullOrEmpty(expected) && !string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-            {
-                if (ls != null) ls.MicAlert = new MicAlertInfo(expected, actual, hasPicked);
-                LastMicMismatchExpected = expected;
-                LastMicMismatchActual = actual;
-            }
-            else
-            {
-                if (ls != null) ls.MicAlert = null;
-                ClearMicNotice();
-            }
+            if (ls != null) ls.MicAlert = alert;
+            LastMicAlert = alert;
 
             if (!string.Equals(Settings.LastMicName, actual, StringComparison.Ordinal))
             {
@@ -483,10 +483,33 @@ namespace Yappity
             return actual;
         }
 
+        static bool SameMic(string x, string y)
+        {
+            return string.Equals((x ?? "").Trim(), (y ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // waveIn cuts names at 31 characters, so "Microphone (High Definition Aud" gets its bracket back.
+        public static string PrettyMic(string name)
+        {
+            string n = (name ?? "").Trim();
+            if (n.IndexOf('(') >= 0 && n.IndexOf(')') < 0) n += "...)";
+            return n;
+        }
+
+        internal void SetMicAlertForTest(MicAlertInfo alert) { LastMicAlert = alert; }
+
         public void ClearMicNotice()
         {
-            LastMicMismatchActual = null;
-            LastMicMismatchExpected = null;
+            LastMicAlert = null;
+        }
+
+        // The user is fine with this mic even though it is not the Windows default.
+        public void KeepMic(string name)
+        {
+            Settings.MicKeep = (name ?? "").Trim();
+            ClearMicNotice();
+            Store.SaveSettings(Settings);
+            if (window != null) window.RefreshMicNotice();
         }
 
         public void UseMic(string name)
@@ -511,13 +534,15 @@ namespace Yappity
         {
             if (alert == null || IsRecordingOrSwitching()) return;
             if (TestYapCompleted != null) return;
-            string pairKey = alert.Expected + "\0" + alert.Actual;
+            string pairKey = alert.Kind + "|" + alert.Other + "|" + alert.Actual;
             if (!alertedMicPairs.Add(pairKey)) return;
-            string msg = alert.Picked
-                ? "Your mic " + alert.Expected + " didn't answer, so this yap used " + alert.Actual + ". Click to pick your mic."
-                : "Windows switched your mic. This yap used " + alert.Actual + ". Click to pick your mic.";
+            string actual = PrettyMic(alert.Actual), other = PrettyMic(alert.Other);
+            string msg;
+            if (alert.Kind == 'a') msg = "Your mic " + other + " didn't answer, so this yap used " + actual + ".";
+            else if (alert.Kind == 'b') msg = "Windows switched your mic. This yap used " + actual + ".";
+            else msg = "This yap used " + actual + ", but your Windows default mic is " + other + ".";
             lastBalloonWasMic = true;
-            tray.ShowBalloonTip(5000, "Yappity used a different mic", msg, ToolTipIcon.None);
+            tray.ShowBalloonTip(5000, "Yappity used a different mic", msg + " Click to pick your mic.", ToolTipIcon.None);
         }
 
         static bool TryResolveMicId(string name, List<MicDevice> connected, out uint id)
@@ -697,7 +722,7 @@ namespace Yappity
             }
             var ls = (live != null && live.Session == mySession) ? live : null;
             string actualMic = RecordOpenedMic(chosenCandidate, ls);
-            overlay.ShowNote("Using " + (!string.IsNullOrEmpty(actualMic) ? actualMic : MicDisplayName(chosenCandidate)));
+            overlay.ShowNote("Using " + (!string.IsNullOrEmpty(actualMic) ? PrettyMic(actualMic) : MicDisplayName(chosenCandidate)));
         }
 
         void AppendCarriedPcm(byte[] chunk)
@@ -850,9 +875,9 @@ namespace Yappity
             maxTimer.Start();
             string actualMic = RecordOpenedMic(names[idx], ls);
             if (ls.MicAlert != null)
-                overlay.ShowNote("Using " + actualMic);
+                overlay.ShowNote("Using " + PrettyMic(actualMic));
             else if (idx > 0)
-                overlay.ShowNote("Using " + (!string.IsNullOrEmpty(actualMic) ? actualMic : MicDisplayName(names[idx])));
+                overlay.ShowNote("Using " + (!string.IsNullOrEmpty(actualMic) ? PrettyMic(actualMic) : MicDisplayName(names[idx])));
             NotifyStateChanged();
         }
 
