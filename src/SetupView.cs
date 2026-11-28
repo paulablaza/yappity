@@ -52,8 +52,7 @@ namespace Yappity
         // Step 2: Mic check + shortcut + test yap
         readonly TextBlock step2Body = new TextBlock { TextWrapping = TextWrapping.Wrap, FontFamily = K.Font, FontSize = 13.5, LineHeight = 19, Foreground = K.B(K.Muted) };
         readonly StackPanel shortcutEditor = new StackPanel { Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed };
-        readonly Border shortcutButton = new Border { Cursor = Cursors.Hand, Padding = new Thickness(2), CornerRadius = new CornerRadius(9) };
-        readonly KeyCaps caps = new KeyCaps();
+        readonly Border capturingPill = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 7, 14, 8), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         readonly PillButton pressBtn = new PillButton("Change", false);
         readonly Picker presets = new Picker();
         readonly TextBlock shortcutHint = K.Wrap("", 12.5, K.Muted);
@@ -358,8 +357,8 @@ namespace Yappity
 
             // Inline collapsible shortcut editor (hidden unless user clicks Change shortcut)
             presets.SetChoices(Options.Shortcuts);
-            shortcutButton.Child = caps;
-            shortcutButton.MouseLeftButtonUp += delegate { if (capturing) StopCapture(); else StartCapture(); };
+            capturingPill.Background = K.B(K.Accent);
+            capturingPill.Child = K.T("Press your keys", 13, Colors.White, FontWeights.SemiBold);
             pressBtn.Click += delegate { if (capturing) StopCapture(); else StartCapture(); };
             presets.Changed += delegate
             {
@@ -373,17 +372,11 @@ namespace Yappity
                 RefreshStep2Copy();
             };
 
-            var scRow = new Grid();
-            scRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            scRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            shortcutButton.HorizontalAlignment = HorizontalAlignment.Left;
-            scRow.Children.Add(shortcutButton);
-            var scRight = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            pressBtn.Margin = new Thickness(0, 0, 8, 0);
-            scRight.Children.Add(pressBtn);
-            scRight.Children.Add(presets);
-            Grid.SetColumn(scRight, 1);
-            scRow.Children.Add(scRight);
+            var scRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            scRow.Children.Add(presets);
+            scRow.Children.Add(capturingPill);
+            pressBtn.Margin = new Thickness(8, 0, 0, 0);
+            scRow.Children.Add(pressBtn);
             shortcutEditor.Children.Add(scRow);
             shortcutHint.Margin = new Thickness(2, 8, 2, 0);
             shortcutEditor.Children.Add(shortcutHint);
@@ -726,12 +719,11 @@ namespace Yappity
         void StartCapture()
         {
             capturing = true;
-            caps.Children.Clear();
-            var t = K.T("Press your keys", 13, Colors.White, FontWeights.SemiBold);
-            var pill = new Border { Background = K.B(K.Accent), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 5, 12, 6), Child = t };
-            caps.Children.Add(pill);
+            presets.Visibility = Visibility.Collapsed;
+            capturingPill.Visibility = Visibility.Visible;
+            pressBtn.Text = "Cancel";
             var pulse = new DoubleAnimation(1, 0.6, TimeSpan.FromMilliseconds(700)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
-            pill.BeginAnimation(OpacityProperty, pulse);
+            capturingPill.BeginAnimation(OpacityProperty, pulse);
             shortcutHint.Text = "Press the key or combo you want. Press Esc to keep the one you have.";
             shortcutHint.Foreground = K.B(K.Text);
             app.CaptureShortcut(delegate(int vk, int mods)
@@ -763,12 +755,16 @@ namespace Yappity
 
         void ShowShortcut(string problem, bool saved)
         {
-            caps.Show(KeyboardHook.Describe(app.Settings.ShortcutVk, app.Settings.ShortcutMods));
+            capturingPill.BeginAnimation(OpacityProperty, null);
+            capturingPill.Opacity = 1;
+            capturingPill.Visibility = Visibility.Collapsed;
+            presets.Visibility = Visibility.Visible;
+            pressBtn.Text = "Change";
             string id = app.Settings.ShortcutVk + ":" + app.Settings.ShortcutMods;
             bool known = false;
             foreach (var c in Options.Shortcuts) if (c.Id == id) known = true;
             presets.Value = known ? id : "custom";
-            if (!known) presets.Text = "Presets";
+            if (!known) presets.Text = KeyboardHook.Describe(app.Settings.ShortcutVk, app.Settings.ShortcutMods);
             if (problem != null)
             {
                 shortcutHint.Text = problem;

@@ -736,8 +736,7 @@ namespace Yappity
         readonly ModelRow parakeetRow = new ModelRow(ParakeetStt.ModelId, "Parakeet offline engine", false);
         string engineMode = "cloud";
 
-        readonly Border shortcutButton = new Border { Cursor = Cursors.Hand, Padding = new Thickness(2), CornerRadius = new CornerRadius(9) };
-        readonly KeyCaps caps = new KeyCaps();
+        readonly Border capturingPill = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 7, 14, 8), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         readonly PillButton changeShortcut = new PillButton("Change", false);
         readonly Picker presets = new Picker();
         readonly TextBlock shortcutHint = K.Wrap("", 12.5, K.Muted);
@@ -842,12 +841,11 @@ namespace Yappity
             // 2. Shortcut
             page.Children.Add(Heading("Shortcut"));
             var gShortcut = new Group();
-            shortcutButton.Child = caps;
-            shortcutButton.MouseLeftButtonUp += delegate { if (capturing) StopCapture(); else StartCapture(); };
+            capturingPill.Background = K.B(K.Accent);
+            capturingPill.Child = K.T("Press your keys", 13, Colors.White, FontWeights.SemiBold);
             changeShortcut.Margin = new Thickness(8, 0, 0, 0);
             changeShortcut.Click += delegate { if (capturing) StopCapture(); else StartCapture(); };
             presets.SetChoices(Options.Shortcuts);
-            presets.Margin = new Thickness(8, 0, 0, 0);
             presets.Changed += delegate
             {
                 if (presets.Value == "custom") { StartCapture(); return; }
@@ -859,9 +857,9 @@ namespace Yappity
                 Changed();
             };
             var shortcutRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            shortcutRight.Children.Add(shortcutButton);
-            shortcutRight.Children.Add(changeShortcut);
             shortcutRight.Children.Add(presets);
+            shortcutRight.Children.Add(capturingPill);
+            shortcutRight.Children.Add(changeShortcut);
             gShortcut.Add(Group.Row("Shortcut", shortcutHint, shortcutRight));
             page.Children.Add(gShortcut);
 
@@ -1435,12 +1433,11 @@ namespace Yappity
         void StartCapture()
         {
             capturing = true;
-            caps.Children.Clear();
-            var t = K.T("Press your keys", 13, Colors.White, FontWeights.SemiBold);
-            var pill = new Border { Background = K.B(K.Accent), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 5, 12, 6), Child = t };
-            caps.Children.Add(pill);
+            presets.Visibility = Visibility.Collapsed;
+            capturingPill.Visibility = Visibility.Visible;
+            changeShortcut.Text = "Cancel";
             var pulse = new DoubleAnimation(1, 0.6, TimeSpan.FromMilliseconds(700)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
-            pill.BeginAnimation(OpacityProperty, pulse);
+            capturingPill.BeginAnimation(OpacityProperty, pulse);
             shortcutHint.Text = "Press the keys you want to use, all at once. Press Esc to keep the one you have now.";
             shortcutHint.Foreground = K.B(K.Text);
             app.CaptureShortcut(delegate(int vk, int mods)
@@ -1468,12 +1465,16 @@ namespace Yappity
 
         void ShowShortcut(string problem)
         {
-            caps.Show(KeyboardHook.Describe(shortcutVk, shortcutMods));
+            capturingPill.BeginAnimation(OpacityProperty, null);
+            capturingPill.Opacity = 1;
+            capturingPill.Visibility = Visibility.Collapsed;
+            presets.Visibility = Visibility.Visible;
+            changeShortcut.Text = "Change";
             string id = shortcutVk + ":" + shortcutMods;
             bool known = false;
             foreach (var c in Options.Shortcuts) if (c.Id == id) known = true;
             presets.Value = known ? id : "custom";
-            if (!known) presets.Text = "Presets";
+            if (!known) presets.Text = KeyboardHook.Describe(shortcutVk, shortcutMods);
             if (problem != null)
             {
                 shortcutHint.Text = problem;
