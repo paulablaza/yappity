@@ -27,7 +27,7 @@ namespace Yappity
         public Action<string> TestYapState;
         public Action<float> TestYapLevel;
         public event Action StateChanged;
-        public Updater.UpdateInfo AvailableUpdate { get; private set; }
+        public Updater.UpdateInfo AvailableUpdate { get; internal set; }
 
         readonly NotifyIcon tray = new NotifyIcon();
         readonly KeyboardHook hook = new KeyboardHook();
@@ -43,6 +43,7 @@ namespace Yappity
         IntPtr winEventHook;
         MainWindow window;
         DateTime startedAt;
+        bool updateBalloonActive;
         sealed class LiveState
         {
             public readonly int Session;
@@ -100,6 +101,12 @@ namespace Yappity
             tray.Icon = idleIcon;
             tray.Visible = true;
             tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowWindow(false); };
+            tray.BalloonTipClicked += delegate
+            {
+                if (!updateBalloonActive) return;
+                updateBalloonActive = false;
+                Updater.OpenStorePage();
+            };
             UpdateTrayText();
 
             winEventProc = OnForegroundEvent;
@@ -171,6 +178,7 @@ namespace Yappity
             }
             else
             {
+                updateBalloonActive = false;
                 tray.ShowBalloonTip(3000, "Yappity is on", HowTo() + " It types wherever your cursor is. Search for Yappity in the Start menu to open it again.", ToolTipIcon.None);
                 ScheduleTrim();
             }
@@ -183,12 +191,32 @@ namespace Yappity
             await RefreshUpdateAsync();
         }
 
+        public bool ShouldShowUpdateNotice()
+        {
+            return !StoreApp.IsPackaged && AvailableUpdate != null &&
+                !string.IsNullOrEmpty(AvailableUpdate.Version) &&
+                AvailableUpdate.Version != Settings.DismissedUpdateVersion;
+        }
+
+        void MaybeNotifyUpdate()
+        {
+            if (StoreApp.IsPackaged || AvailableUpdate == null) return;
+            string v = AvailableUpdate.Version;
+            if (string.IsNullOrEmpty(v)) return;
+            if (v == Settings.NotifiedUpdateVersion || v == Settings.DismissedUpdateVersion) return;
+            updateBalloonActive = true;
+            tray.ShowBalloonTip(5000, "Yappity " + v + " is out", "Get it on the Microsoft Store. Click here to open the Store page.", ToolTipIcon.None);
+            Settings.NotifiedUpdateVersion = v;
+            Store.SaveSettings(Settings);
+        }
+
         public async Task RefreshUpdateAsync()
         {
             if (StoreApp.IsPackaged) return;
             if (!Updater.ShouldCheck(Settings))
             {
                 AvailableUpdate = Updater.CachedUpdate(Settings);
+                MaybeNotifyUpdate();
                 BuildTrayMenu();
                 if (window != null) window.RefreshUpdateNotice();
                 return;
@@ -219,6 +247,7 @@ namespace Yappity
                 {
                     AvailableUpdate = Updater.CachedUpdate(Settings);
                 }
+                MaybeNotifyUpdate();
                 BuildTrayMenu();
                 if (window != null) window.RefreshUpdateNotice();
             });
@@ -266,7 +295,7 @@ namespace Yappity
             trimTimer.Start();
         }
 
-        void BuildTrayMenu()
+        public void BuildTrayMenu()
         {
             var old = tray.ContextMenuStrip;
             var menu = Theme.Menu();
@@ -276,10 +305,9 @@ namespace Yappity
             PopulateMicMenu(micMenu);
             micMenu.DropDownOpening += delegate { PopulateMicMenu(micMenu); };
             menu.Items.Add(micMenu);
-            if (!StoreApp.IsPackaged && AvailableUpdate != null)
+            if (ShouldShowUpdateNotice())
             {
-                string url = AvailableUpdate.Url;
-                menu.Items.Add(Theme.Item("Update available (v" + AvailableUpdate.Version + ")", delegate { OpenUrl(url); }));
+                menu.Items.Add(Theme.Item("Yappity " + AvailableUpdate.Version + " is out (Microsoft Store)", delegate { Updater.OpenStorePage(); }));
             }
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Theme.Item("Quit Yappity", delegate { Quit(); }));

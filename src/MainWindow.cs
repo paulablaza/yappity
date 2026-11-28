@@ -284,7 +284,7 @@ namespace Yappity
 
         public void RefreshUpdateNotice()
         {
-            settings.RefreshAboutLinks();
+            settings.RefreshUpdateNotice();
         }
 
         public void ShowMicSection()
@@ -823,6 +823,8 @@ namespace Yappity
 
         readonly TextBlock aboutText = K.Wrap("", 12, K.Muted);
         readonly TextBlock aboutLinks = new TextBlock { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Margin = new Thickness(6, 8, 6, 0), FontFamily = K.Font, FontSize = 12, Foreground = K.B(K.Muted) };
+        Border updateBanner;
+        TextBlock updateTitle;
         FrameworkElement welcomeCard;
 
         readonly DispatcherTimer saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -851,6 +853,10 @@ namespace Yappity
             style.SetChoices(Options.Styles);
             appStylePicker.SetChoices(Options.Styles);
             appStylePicker.Value = "clean";
+
+            // Update notice for standalone .exe builds (collapsed unless a non-dismissed update is available).
+            updateBanner = BuildUpdateBanner();
+            page.Children.Add(updateBanner);
 
             // Welcome banner when neither cloud key nor offline engine is configured yet.
             welcomeCard = Welcome();
@@ -1147,6 +1153,11 @@ namespace Yappity
             Viewer.ScrollToVerticalOffset(Math.Max(0, Viewer.ExtentHeight - Viewer.ViewportHeight - 420));
         }
 
+        internal void ScrollToTopForTest()
+        {
+            Viewer.ScrollToTop();
+        }
+
         internal void ScrollToBottomForTest()
         {
             Viewer.ScrollToEnd();
@@ -1356,6 +1367,95 @@ namespace Yappity
                 : "Yappity " + App.Version + ". Cloud audio goes straight from your PC to Groq and nowhere else, and your key stays encrypted on this PC.";
         }
 
+        Border BuildUpdateBanner()
+        {
+            var card = new Border
+            {
+                Background = K.B(K.AccentSoft),
+                BorderBrush = K.B(K.Alpha(K.Accent, K.Dark ? (byte)75 : (byte)45)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(18, 14, 18, 14),
+                Margin = new Thickness(0, 4, 0, 4),
+                Visibility = Visibility.Collapsed,
+            };
+            if (!K.Dark) card.Effect = K.Shadow(14, 0.04);
+
+            var stack = new StackPanel();
+            updateTitle = K.T("", 15, K.Text, FontWeights.Bold);
+            stack.Children.Add(updateTitle);
+
+            var sub = K.Wrap("Get it on the Microsoft Store. It updates itself from there.", 12.5, K.Muted);
+            sub.Margin = new Thickness(0, 3, 0, 0);
+            stack.Children.Add(sub);
+
+            var actions = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+            var storeBtn = new PillButton("Get it on the Microsoft Store", true);
+            storeBtn.Margin = new Thickness(0, 2, 14, 2);
+            storeBtn.Click += delegate { Updater.OpenStorePage(); };
+            actions.Children.Add(storeBtn);
+
+            var links = new TextBlock
+            {
+                FontFamily = K.Font,
+                FontSize = 12,
+                Foreground = K.B(K.Muted),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 4),
+            };
+            var exeLink = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Download .exe"))
+            {
+                Foreground = K.B(K.Accent),
+                TextDecorations = null,
+                Cursor = Cursors.Hand,
+            };
+            exeLink.Click += delegate
+            {
+                var u = app.AvailableUpdate;
+                App.OpenUrl(u != null && !string.IsNullOrEmpty(u.Url) ? u.Url : Updater.ReleasesUrl);
+            };
+            var dismissLink = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Don't remind me for this version"))
+            {
+                Foreground = K.B(K.Muted),
+                TextDecorations = null,
+                Cursor = Cursors.Hand,
+            };
+            dismissLink.Click += delegate
+            {
+                var u = app.AvailableUpdate;
+                if (u != null && !string.IsNullOrEmpty(u.Version))
+                    app.Settings.DismissedUpdateVersion = u.Version;
+                Store.SaveSettings(app.Settings);
+                RefreshUpdateNotice();
+                app.BuildTrayMenu();
+            };
+            links.Inlines.Add(exeLink);
+            links.Inlines.Add(new System.Windows.Documents.Run("  \u00B7  ") { Foreground = K.B(K.Muted) });
+            links.Inlines.Add(dismissLink);
+            actions.Children.Add(links);
+
+            stack.Children.Add(actions);
+            card.Child = stack;
+            return card;
+        }
+
+        public void RefreshUpdateNotice()
+        {
+            if (updateBanner != null)
+            {
+                if (app.ShouldShowUpdateNotice())
+                {
+                    updateTitle.Text = "Yappity " + app.AvailableUpdate.Version + " is out";
+                    updateBanner.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    updateBanner.Visibility = Visibility.Collapsed;
+                }
+            }
+            RefreshAboutLinks();
+        }
+
         FrameworkElement Welcome()
         {
             var card = new Border { Background = K.B(K.AccentSoft), CornerRadius = new CornerRadius(16), Padding = new Thickness(18, 14, 18, 14), Margin = new Thickness(0, 4, 0, 4) };
@@ -1433,7 +1533,7 @@ namespace Yappity
             RefreshMicUi();
             RebuildAppStyles();
             RefreshSpotButton();
-            RefreshAboutLinks();
+            RefreshUpdateNotice();
             if (!StoreApp.IsPackaged && Updater.ShouldCheck(app.Settings))
             {
                 var ignored = app.RefreshUpdateAsync();
@@ -1610,7 +1710,7 @@ namespace Yappity
             RefreshOfflineVisibility();
             RefreshAboutText();
             RebuildAppStyles();
-            RefreshAboutLinks();
+            RefreshUpdateNotice();
             RefreshLocalUi();
             micDetector.Reload();
             RebuildMicList();
@@ -2437,16 +2537,15 @@ namespace Yappity
         public void RefreshAboutLinks()
         {
             aboutLinks.Inlines.Clear();
-            if (!StoreApp.IsPackaged && app.AvailableUpdate != null)
+            if (app.ShouldShowUpdateNotice())
             {
-                string url = app.AvailableUpdate.Url;
-                var hl = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Update available (v" + app.AvailableUpdate.Version + ")"))
+                var hl = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Yappity " + app.AvailableUpdate.Version + " is out"))
                 {
                     Foreground = K.B(K.Accent),
                     TextDecorations = null,
                     Cursor = Cursors.Hand,
                 };
-                hl.Click += delegate { App.OpenUrl(url); };
+                hl.Click += delegate { Updater.OpenStorePage(); };
                 aboutLinks.Inlines.Add(hl);
             }
             if (!string.IsNullOrWhiteSpace(App.SUPPORT_URL))

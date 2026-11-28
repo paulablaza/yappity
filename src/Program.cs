@@ -373,6 +373,14 @@ namespace Yappity
                 await System.Threading.Tasks.Task.Delay(200);
                 Snap(w, Path.Combine(outDir, "settings-advanced.png"));
 
+                w.SettingsView.SetAdvancedOpen(false);
+                w.SettingsView.SelectEngine("cloud");
+                app.AvailableUpdate = new Updater.UpdateInfo("9.9.9", Updater.ReleasesUrl);
+                w.RefreshUpdateNotice();
+                w.SettingsView.ScrollToTopForTest();
+                await System.Threading.Tasks.Task.Delay(250);
+                Snap(w, Path.Combine(outDir, "settings-update-banner.png"));
+
                 w.ReloadHistory();
                 w.ShowTab(false);
                 await System.Threading.Tasks.Task.Delay(450);

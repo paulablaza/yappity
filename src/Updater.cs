@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -11,9 +12,22 @@ namespace Yappity
     // Never runs on the Microsoft Store build and never downloads anything on its own.
     internal static class Updater
     {
+        public const string StoreProductId = "9N53CJD8P2B4";
         const string LatestApiUrl = "https://api.github.com/repos/paulablaza/yappity/releases/latest";
         public const string ReleasesUrl = "https://github.com/paulablaza/yappity/releases/latest";
         const string AllowedUrlPrefix = "https://github.com/paulablaza/yappity/";
+
+        public static void OpenStorePage()
+        {
+            try
+            {
+                Process.Start("ms-windows-store://pdp/?productid=" + StoreProductId);
+            }
+            catch (Exception)
+            {
+                App.OpenUrl("https://apps.microsoft.com/detail/" + StoreProductId);
+            }
+        }
 
         internal sealed class UpdateInfo
         {
