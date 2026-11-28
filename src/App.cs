@@ -599,7 +599,7 @@ namespace Yappity
             bool hasMoonshine = LocalStt.IsDownloaded(Settings.LocalModel);
             bool hasParakeet = ParakeetStt.IsDownloaded();
             bool parakeetSelected = Settings.SpeechModel == ParakeetStt.ModelId;
-            if (Settings.LocalOnly && !hasMoonshine && !hasParakeet)
+            if (Settings.LocalOnly && ((parakeetSelected && !hasParakeet) || (!hasMoonshine && !hasParakeet)))
             {
                 overlay.ShowMessage("Download Parakeet in Settings to use Offline mode.", Bubble.Amber, 3000);
                 ShowWindow(true);

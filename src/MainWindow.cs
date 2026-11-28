@@ -1745,6 +1745,7 @@ namespace Yappity
             public readonly TextBlock StateBadgeText;
             public readonly TextBlock Info = K.Wrap("", 12.5, K.Muted);
             public readonly StackPanel ProgressBox = new StackPanel { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
+            public readonly Border ProgressTrack = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = K.B(K.Track), ClipToBounds = true };
             public readonly ColumnDefinition FillCol = new ColumnDefinition { Width = new GridLength(0, GridUnitType.Star) };
             public readonly ColumnDefinition RestCol = new ColumnDefinition { Width = new GridLength(100, GridUnitType.Star) };
             public readonly Border FillBar = new Border { CornerRadius = new CornerRadius(3), Background = K.B(K.Accent) };
@@ -1777,13 +1778,12 @@ namespace Yappity
                 Info.Margin = new Thickness(0, 3, 0, 0);
                 left.Children.Add(Info);
 
-                var track = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = K.B(K.Track), ClipToBounds = true };
                 var barGrid = new Grid();
                 barGrid.ColumnDefinitions.Add(FillCol);
                 barGrid.ColumnDefinitions.Add(RestCol);
                 barGrid.Children.Add(FillBar);
-                track.Child = barGrid;
-                ProgressBox.Children.Add(track);
+                ProgressTrack.Child = barGrid;
+                ProgressBox.Children.Add(ProgressTrack);
                 ProgressText.Margin = new Thickness(0, 5, 0, 0);
                 ProgressBox.Children.Add(ProgressText);
                 left.Children.Add(ProgressBox);
@@ -1803,9 +1803,11 @@ namespace Yappity
                 int clamped = Math.Max(0, Math.Min(100, pct));
                 FillCol.Width = new GridLength(clamped, GridUnitType.Star);
                 RestCol.Width = new GridLength(100 - clamped, GridUnitType.Star);
+                ProgressTrack.Visibility = clamped > 0 ? Visibility.Visible : Visibility.Collapsed;
+                ProgressText.Margin = new Thickness(0, clamped > 0 ? 5 : 0, 0, 0);
                 ProgressText.Text = msg ?? "";
                 ProgressText.Foreground = K.B(color);
-                ProgressBox.Visibility = string.IsNullOrEmpty(msg) && pct == 0 ? Visibility.Collapsed : Visibility.Visible;
+                ProgressBox.Visibility = string.IsNullOrEmpty(msg) && clamped == 0 ? Visibility.Collapsed : Visibility.Visible;
             }
         }
 
