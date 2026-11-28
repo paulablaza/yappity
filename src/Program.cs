@@ -115,6 +115,8 @@ namespace Yappity
             }
             if (args.Length >= 3 && args[0] == "--bubble-test")
                 return TestBubble(args[1], args[2]);
+            if (args.Length >= 2 && args[0] == "--ui-test")
+                return TestUi(args[1]);
             if (args.Length >= 3 && args[0] == "--test")
                 return TestFile(args[1], args[2]);
             if (args.Length >= 3 && args[0] == "--record-test")
@@ -262,14 +264,105 @@ namespace Yappity
         static void Snap(System.Windows.Window w, string path)
         {
             var visual = (System.Windows.FrameworkElement)w.Content;
+            var prevBg = visual is System.Windows.Controls.Panel ? ((System.Windows.Controls.Panel)visual).Background : null;
+            if (visual is System.Windows.Controls.Panel && prevBg == null && w.Background != null && w.Background != System.Windows.Media.Brushes.Transparent)
+                ((System.Windows.Controls.Panel)visual).Background = w.Background;
+            visual.UpdateLayout();
             double scale = 2;
             var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(
                 (int)(w.ActualWidth * scale), (int)(w.ActualHeight * scale), 96 * scale, 96 * scale,
                 System.Windows.Media.PixelFormats.Pbgra32);
             rtb.Render(visual);
+            if (visual is System.Windows.Controls.Panel)
+                ((System.Windows.Controls.Panel)visual).Background = prevBg;
             var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
             png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
             using (var f = File.Create(path)) png.Save(f);
+        }
+
+        // Yappity.exe --ui-test outDir
+        // Renders Setup, Settings (Cloud / Offline / Backup / Advanced), and History off-screen to PNGs.
+        static int TestUi(string outDir)
+        {
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("YAPPITY_HOME")))
+            {
+                string tmp = Path.Combine(Path.GetTempPath(), "yappity-ui-test-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                Environment.SetEnvironmentVariable("YAPPITY_HOME", tmp);
+            }
+            Directory.CreateDirectory(outDir);
+            Store.EnsureDir();
+            var seed = new Settings { SetupCompleted = true, Theme = "dark" };
+            Store.SaveSettings(seed);
+            Environment.SetEnvironmentVariable("YAPPITY_OPEN_FIRST", "1");
+
+            var wpf = new System.Windows.Application();
+            wpf.ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+            wpf.Startup += async delegate
+            {
+                var app = new App();
+                app.History.Insert(0, new HistoryEntry
+                {
+                    Id = "sample1",
+                    TimeUtc = DateTime.UtcNow.AddMinutes(-4),
+                    Seconds = 6.2,
+                    Raw = "um okay so let us test the new layout",
+                    Text = "Okay, so let us test the new layout.",
+                });
+                var w = new MainWindow(app);
+                w.WindowStartupLocation = System.Windows.WindowStartupLocation.Manual;
+                w.Left = -32000;
+                w.Top = -32000;
+                w.ShowInTaskbar = false;
+                w.ShowActivated = false;
+
+                w.ShowSetup(1);
+                w.SetupPage.SelectEngineForTest("offline");
+                await System.Threading.Tasks.Task.Delay(450);
+                Snap(w, Path.Combine(outDir, "setup-step1-offline.png"));
+
+                w.SetupPage.SelectEngineForTest("cloud");
+                await System.Threading.Tasks.Task.Delay(250);
+                Snap(w, Path.Combine(outDir, "setup-step1-cloud.png"));
+
+                app.Settings.ApiKey = "gsk_test_sample_key_00000000000000";
+                w.ShowSetup(2);
+                await System.Threading.Tasks.Task.Delay(450);
+                Snap(w, Path.Combine(outDir, "setup-step2.png"));
+
+                w.ShowTab(true);
+                w.SettingsView.Reload();
+                w.SettingsView.SelectEngine("cloud");
+                await System.Threading.Tasks.Task.Delay(450);
+                Snap(w, Path.Combine(outDir, "settings-cloud.png"));
+
+                w.SettingsView.SelectEngine("offline");
+                await System.Threading.Tasks.Task.Delay(250);
+                Snap(w, Path.Combine(outDir, "settings-offline.png"));
+
+                w.SettingsView.SelectEngine("hybrid");
+                await System.Threading.Tasks.Task.Delay(250);
+                Snap(w, Path.Combine(outDir, "settings-hybrid.png"));
+
+                w.SettingsView.SelectEngine("cloud");
+                w.SettingsView.SetAdvancedOpen(true);
+                await System.Threading.Tasks.Task.Delay(250);
+                w.SettingsView.ScrollToAdvancedForTest();
+                await System.Threading.Tasks.Task.Delay(200);
+                Snap(w, Path.Combine(outDir, "settings-advanced-top.png"));
+                w.SettingsView.ScrollToBottomForTest();
+                await System.Threading.Tasks.Task.Delay(200);
+                Snap(w, Path.Combine(outDir, "settings-advanced.png"));
+
+                w.ReloadHistory();
+                w.ShowTab(false);
+                await System.Threading.Tasks.Task.Delay(450);
+                Snap(w, Path.Combine(outDir, "history.png"));
+
+                w.Close();
+                app.Quit();
+            };
+            wpf.Run();
+            return 0;
         }
 
         // Yappity.exe --parakeet-test input.wav output.txt

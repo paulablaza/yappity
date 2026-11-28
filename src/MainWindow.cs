@@ -95,6 +95,8 @@ namespace Yappity
         SetupView setupView;
 
         public int SetupStep { get { return setupView != null && setupView.Visibility == Visibility.Visible ? setupView.CurrentStep : 0; } }
+        internal SettingsPage SettingsView { get { return settings; } }
+        internal SetupView SetupPage { get { return setupView; } }
 
         public MainWindow(App app)
         {
@@ -1124,15 +1126,28 @@ namespace Yappity
             advArrow.Text = open ? "\u25BE" : "\u25B8";
         }
 
+        internal void ScrollToAdvancedForTest()
+        {
+            advancedPanel.UpdateLayout();
+            Viewer.ScrollToVerticalOffset(Math.Max(0, Viewer.ExtentHeight - Viewer.ViewportHeight - 420));
+        }
+
+        internal void ScrollToBottomForTest()
+        {
+            Viewer.ScrollToEnd();
+        }
+
         void BuildAdvancedPanel()
         {
             // Cloud models & Style per app (hidden in Offline mode)
             cloudAdvSection.Children.Add(Heading("Cloud models & app rules"));
             var gCloudAdv = new Group();
-            gCloudAdv.Add(Group.Row("Cloud speech model", speechHint, speech));
+            var cloudModelBlock = new StackPanel();
+            cloudModelBlock.Children.Add(Group.Row("Cloud speech model", speechHint, speech));
             cleanupRow.Children.Add(new Rectangle { Height = 1, Fill = K.B(K.Line), Margin = new Thickness(16, 0, 0, 0) });
             cleanupRow.Children.Add(Group.Row("Cleanup model", cleanupHint, cleanup));
-            gCloudAdv.Add(cleanupRow);
+            cloudModelBlock.Children.Add(cleanupRow);
+            gCloudAdv.Add(cloudModelBlock);
             cloudAdvSection.Children.Add(gCloudAdv);
             usage.Margin = new Thickness(6, 8, 6, 0);
             cloudAdvSection.Children.Add(usage);
@@ -1167,12 +1182,14 @@ namespace Yappity
             // Live words (Moonshine)
             advancedPanel.Children.Add(Heading("Live words"));
             var gLive = new Group();
-            gLive.Add(Group.Row("Live words", K.Wrap("Shows words in the bubble while you talk (English only). Needs a one-time download.", 12.5, K.Muted), liveWords));
+            var liveWrap = new StackPanel();
+            liveWrap.Children.Add(Group.Row("Live words", K.Wrap("Shows words in the bubble while you talk (English only). Needs a one-time download.", 12.5, K.Muted), liveWords));
             liveModelsPanel.Children.Add(new Rectangle { Height = 1, Fill = K.B(K.Line), Margin = new Thickness(16, 0, 0, 0) });
             liveModelsPanel.Children.Add(tinyRow.Root);
             liveModelsPanel.Children.Add(new Rectangle { Height = 1, Fill = K.B(K.Line), Margin = new Thickness(16, 0, 0, 0) });
             liveModelsPanel.Children.Add(smallRow.Root);
-            gLive.Add(liveModelsPanel);
+            liveWrap.Children.Add(liveModelsPanel);
+            gLive.Add(liveWrap);
             advancedPanel.Children.Add(gLive);
             localStatus.Margin = new Thickness(6, 6, 6, 0);
             localStatus.Visibility = Visibility.Collapsed;
@@ -1290,7 +1307,7 @@ namespace Yappity
             {
                 parakeetDivider.Visibility = Visibility.Collapsed;
                 parakeetHeader.Visibility = Visibility.Collapsed;
-                parakeetRow.Root.Margin = new Thickness(0, 8, 0, 0);
+                parakeetRow.Root.Margin = new Thickness(0, 10, 0, 2);
                 optOffline.Body.Children.Add(parakeetControls);
             }
             else
@@ -1298,7 +1315,7 @@ namespace Yappity
                 optHybrid.Body.Children.Add(groqControls);
                 parakeetDivider.Visibility = Visibility.Visible;
                 parakeetHeader.Visibility = Visibility.Visible;
-                parakeetRow.Root.Margin = new Thickness(0, 0, 0, 0);
+                parakeetRow.Root.Margin = new Thickness(0, 4, 0, 2);
                 optHybrid.Body.Children.Add(parakeetControls);
             }
 

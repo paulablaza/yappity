@@ -80,6 +80,7 @@ namespace Yappity
         Action<float> attachedLevel;
 
         public int CurrentStep { get { return currentStep; } }
+        internal void SelectEngineForTest(string id) { selectedEngine = id; RefreshStep1Selection(); }
 
         public SetupView(App app, Action<bool> onFinish, int initialStep)
         {
