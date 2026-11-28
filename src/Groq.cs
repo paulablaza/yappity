@@ -37,16 +37,24 @@ namespace Yappity
             "Groq counts every recording as at least 10 seconds.";
         const string OssLimits =
             "Free plan: 1,000 cleanups a day, 30 a minute, and 8,000 tokens a minute. " +
-            "If this model runs out or Groq is busy, Yappity tries another one, and if that fails too it types what Whisper heard.";
+            "If this model runs out or Groq is busy, Yappity tries another one, and if that fails too it types what it heard.";
         const string ForcedHint =
-            "Whisper always writes in this language. If you talk in a different one, it may translate instead of writing what you actually said.";
+            "Yappity always writes in this language. If you talk in a different one, it may translate instead of writing what you actually said.";
+
+        public static readonly Choice[] CloudSpeechModels =
+        {
+            new Choice("whisper-large-v3", "Whisper Large v3",
+                "Best for Taglish and mixed languages. " + WhisperLimits),
+            new Choice("whisper-large-v3-turbo", "Whisper Large v3 Turbo",
+                "Faster cloud option, slightly less accurate outside English. " + WhisperLimits),
+        };
 
         public static readonly Choice[] SpeechModels =
         {
-            new Choice("whisper-large-v3", "Whisper Large v3 (Groq)",
+            new Choice("whisper-large-v3", "Whisper Large v3",
                 "Best for Taglish and mixed languages. Needs a free Groq key. " + WhisperLimits),
-            new Choice("whisper-large-v3-turbo", "Whisper Large v3 Turbo (Groq)",
-                "Faster Groq cloud option, slightly less accurate outside English. Needs a free Groq key. " + WhisperLimits),
+            new Choice("whisper-large-v3-turbo", "Whisper Large v3 Turbo",
+                "Faster cloud option, slightly less accurate outside English. Needs a free Groq key. " + WhisperLimits),
             new Choice(ParakeetStt.ModelId, ParakeetStt.DisplayTitle,
                 "Offline, English only (~108 MB download). Runs locally on your PC with no Groq key."),
         };
@@ -59,16 +67,14 @@ namespace Yappity
                 "OpenAI's bigger open model. It's a little slower than Qwen and sometimes leaves a repeated word in, but it never changes what you meant. " + OssLimits),
             new Choice("openai/gpt-oss-20b", "gpt-oss-20b",
                 "OpenAI's smaller open model. It's fine for short, simple yaps. " + OssLimits),
-            new Choice("", "Off",
-                "You get exactly what Whisper heard, filler words and all. This doesn't use any of your cleanup limit."),
         };
 
         public static readonly Choice[] Languages =
         {
             new Choice("", "Auto",
-                "Whisper figures out the language on each recording. This works well when you stick to one language per yap."),
+                "Yappity figures out the language on each recording. This works well when you stick to one language per yap."),
             new Choice("mixed-tl", "English + Tagalog",
-                "For when you switch between English and Tagalog in the same sentence. Yappity tells Whisper to expect both and to keep every word in the language you said it in."),
+                "For when you switch between English and Tagalog in the same sentence. Yappity expects both and keeps every word in the language you said it in."),
             new Choice("en", "English", ForcedHint),
             new Choice("tl", "Tagalog", ForcedHint),
             new Choice("es", "Spanish", ForcedHint),

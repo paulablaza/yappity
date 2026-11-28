@@ -25,13 +25,13 @@ namespace Yappity
         public string Theme { get; set; }         // "system", "light" or "dark"
         public int KeepAudioDays { get; set; }    // how long recordings stay in History, 0 = delete after it works
         public string LocalModel { get; set; }    // "", "tiny" or "small" (Moonshine local STT)
-        public string LiveWords { get; set; }     // "bubble" (default) or "off"
+        public string LiveWords { get; set; }     // "off" (default) or "bubble"
         public bool LocalOnly { get; set; }       // true = keep everything on this PC, never call Groq
         public bool AutoFallback { get; set; }    // true = Groq <-> Parakeet fallback when one fails
         public bool Sounds { get; set; }          // soft start/stop chime
         public List<string> MicPriority { get; set; } // ordered preferred mic names (System default is always last)
         public Dictionary<string, string> BubbleSpots { get; set; } // monitor DeviceName -> "x,y" DIPs relative to WorkingArea
-        public bool SetupCompleted { get; set; }  // true once the 3-step setup is finished or skipped
+        public bool SetupCompleted { get; set; }  // true once the 2-step setup is finished or skipped
         public Dictionary<string, string> AppStyles { get; set; } // lowercase exe -> "raw", "clean", "format", "organize"
         public string LastUpdateCheckUtc { get; set; }
         public string LatestKnownVersion { get; set; }
@@ -52,9 +52,9 @@ namespace Yappity
             Language = "";
             Vocabulary = "";
             LocalModel = "";
-            LiveWords = "bubble";
+            LiveWords = "off";
             LocalOnly = false;
-            AutoFallback = true;
+            AutoFallback = false;
             Sounds = true;
             MicPriority = new List<string>();
             BubbleSpots = new Dictionary<string, string>();
@@ -149,9 +149,18 @@ namespace Yappity
                     var s = Json.Deserialize<Settings>(File.ReadAllText(SettingsFile)) ?? new Settings();
                     if (s.MicPriority == null) s.MicPriority = new List<string>();
                     if (s.BubbleSpots == null) s.BubbleSpots = new Dictionary<string, string>();
-                    if (!s.SetupCompleted && (!string.IsNullOrEmpty(s.ApiKeyProtected) || !string.IsNullOrEmpty(s.LocalModel)))
+                    if (!s.SetupCompleted && (!string.IsNullOrEmpty(s.ApiKeyProtected) || !string.IsNullOrEmpty(s.LocalModel) || s.LocalOnly || s.SpeechModel == ParakeetStt.ModelId))
                         s.SetupCompleted = true;
-                    s.LiveWords = string.Equals(s.LiveWords, "off", StringComparison.OrdinalIgnoreCase) ? "off" : "bubble";
+                    s.LiveWords = string.Equals(s.LiveWords, "bubble", StringComparison.OrdinalIgnoreCase) ? "bubble" : "off";
+                    if (s.CleanupModel != null && s.CleanupModel.Length == 0)
+                    {
+                        s.Style = "raw";
+                        s.CleanupModel = Groq.CleanupModels[0].Id;
+                    }
+                    else if (string.IsNullOrEmpty(s.CleanupModel))
+                    {
+                        s.CleanupModel = Groq.CleanupModels[0].Id;
+                    }
                     NormalizeAppStyles(s);
                     if (s.LastUpdateCheckUtc == null) s.LastUpdateCheckUtc = "";
                     if (s.LatestKnownVersion == null) s.LatestKnownVersion = "";

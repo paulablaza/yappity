@@ -25,6 +25,7 @@ namespace Yappity
         public readonly WordBook Words;
         public Action<string, string> TestYapCompleted;
         public Action<string> TestYapState;
+        public Action<float> TestYapLevel;
         public event Action StateChanged;
         public Updater.UpdateInfo AvailableUpdate { get; private set; }
 
@@ -103,7 +104,12 @@ namespace Yappity
             winEventHook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND,
                 IntPtr.Zero, winEventProc, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
 
-            recorder.LevelChanged = overlay.PushLevel;
+            recorder.LevelChanged = delegate(float level)
+            {
+                overlay.PushLevel(level);
+                var cb = TestYapLevel;
+                if (cb != null) cb(level);
+            };
             recorder.PcmChunk = OnPcmChunk;
             recorder.Error = OnRecorderError;
             overlay.Spots = Settings.BubbleSpots;
@@ -290,7 +296,7 @@ namespace Yappity
             overlay.Position = Settings.Bubble ?? "top";
             bool liveOn = !string.Equals(Settings.LiveWords, "off", StringComparison.OrdinalIgnoreCase);
             overlay.UseGlass = liveOn;
-            bool needLocalIdle = liveOn || Settings.LocalOnly || string.IsNullOrEmpty(Settings.ApiKey);
+            bool needLocalIdle = liveOn || (Settings.LocalOnly && Settings.SpeechModel != ParakeetStt.ModelId && !ParakeetStt.IsDownloaded());
             if (unloadIfOff && (!LocalStt.IsSupported(Settings.LocalModel) || !needLocalIdle) && !LocalStt.IsBusy)
                 System.Threading.Tasks.Task.Run(delegate { LocalStt.Unload(); });
             if (unloadIfOff && Settings.SpeechModel != ParakeetStt.ModelId && !ParakeetStt.IsBusy)
@@ -595,14 +601,14 @@ namespace Yappity
             bool parakeetSelected = Settings.SpeechModel == ParakeetStt.ModelId;
             if (Settings.LocalOnly && !hasMoonshine && !hasParakeet)
             {
-                overlay.ShowMessage("Download Parakeet or Moonshine in Settings to use Local only mode.", Bubble.Amber, 3000);
+                overlay.ShowMessage("Download Parakeet in Settings to use Offline mode.", Bubble.Amber, 3000);
                 ShowWindow(true);
                 return;
             }
             bool canUseLocal = parakeetSelected || ((Settings.LocalOnly || Settings.AutoFallback) && (hasMoonshine || hasParakeet));
             if (!hasKey && !canUseLocal)
             {
-                overlay.ShowMessage("Add your Groq key in Settings first, or pick Parakeet for offline use.", Bubble.Amber, 2800);
+                overlay.ShowMessage("Add a Groq key or download Parakeet in Settings first.", Bubble.Amber, 2800);
                 ShowWindow(true);
                 return;
             }
@@ -704,8 +710,6 @@ namespace Yappity
             else
             {
                 liveStream = null;
-                if (liveEnabled && !hasMoonshine && !parakeetSelected)
-                    overlay.ShowLiveHint("No local model installed. Install Tiny in Settings for live words.");
             }
             maxTimer.Start();
             if (idx > 0) overlay.ShowNote("Using " + MicDisplayName(names[idx]));
@@ -945,7 +949,7 @@ namespace Yappity
                     }
                     else
                     {
-                        throw new GroqException("Download Parakeet or Moonshine in Settings to use Local only mode.", false);
+                        throw new GroqException("Download Parakeet in Settings to use Offline mode.", false);
                     }
                     usedLocalFinal = true;
                 }
@@ -1013,7 +1017,7 @@ namespace Yappity
                     }
                     else
                     {
-                        throw new GroqException("Add your Groq key in Settings first, or pick Parakeet for offline use.", false);
+                        throw new GroqException("Add a Groq key or download Parakeet in Settings first.", false);
                     }
                 }
                 else
