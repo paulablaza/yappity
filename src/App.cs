@@ -13,7 +13,7 @@ namespace Yappity
     // hold key -> record -> Whisper -> optional cleanup -> paste -> history.
     internal sealed class App
     {
-        public const string Version = "0.2.2";
+        public const string Version = "1.0.0";
         public const string SUPPORT_URL = "https://ko-fi.com/paulmartinablaza";
         const double MinSeconds = 0.35;
         const int MaxSeconds = 30 * 60;
