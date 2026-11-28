@@ -71,12 +71,17 @@ def window_shot(file, name, title, body, height=880):
 
 def bubble_shot(file):
     bg = background()
-    y = 250
-    for name in ['bubble-listening.png', 'bubble-working.png', 'bubble-done.png']:
-        b = scaled(name, 160)
-        bg.alpha_composite(b.convert('RGBA'), (W - b.size[0] - 220, y))
-        y += 210
-    text_block(bg, 150, 'A tiny bubble\nwhile you talk', 'It shows your voice level and a timer,\nnever steals focus, and clicks\ngo right through it.')
+    # Same scale for all three, so the pills match in size.
+    shots = [trim_black(Image.open(os.path.join(DOCS, n))) for n in ['bubble-listening.png', 'bubble-working.png', 'bubble-done.png']]
+    k = 0.8
+    shots = [b.resize((round(b.size[0] * k), round(b.size[1] * k)), Image.LANCZOS) for b in shots]
+    gap = 50
+    y = (H - sum(b.size[1] for b in shots) - gap * 2) // 2
+    right = W - 170
+    for b in shots:
+        bg.alpha_composite(b, (right - b.size[0], y))
+        y += b.size[1] + gap
+    text_block(bg, 150, 'A tiny bubble\nwhile you talk', 'It shows your voice level, a timer\nand your words as you talk. It never\nsteals focus, and clicks go through it.')
     bg.convert('RGB').save(os.path.join(OUT, file))
 
 
@@ -118,8 +123,8 @@ for s in (300, 150, 71):
     tile(s)
 logo_art('poster-9x16.png', 720, 1080)
 logo_art('boxart-1x1.png', 1080, 1080)
-window_shot('screenshot-1.png', 'welcome-light.png', 'Free voice typing\nfor Windows', 'Tap Right Ctrl, talk, tap it again.\nYour words land wherever\nyour cursor is.')
+window_shot('screenshot-1.png', 'setup-dark.png', 'Free voice typing\nfor Windows', 'Tap Right Ctrl, talk, tap it again.\nYour words land wherever\nyour cursor is.', height=720)
 bubble_shot('screenshot-2.png')
 window_shot('screenshot-3.png', 'history-dark.png', 'Never lose a yap', 'Every recording is saved. Play it,\nsend it again, or drag it into\nany app or folder.')
-window_shot('screenshot-4.png', 'settings-dark.png', 'Your shortcut,\nyour style', 'Raw, clean up, format or organize.\nEnglish, Tagalog or Taglish.\nRuns on Groq\'s free plan.', height=940)
+window_shot('screenshot-4.png', 'settings-dark.png', 'Your shortcut,\nyour style', 'Free Groq cloud, or offline\nwith Parakeet. Raw, clean up,\nformat or organize.', height=940)
 print('Wrote', sorted(os.listdir(OUT)))
